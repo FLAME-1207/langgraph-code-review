@@ -10,7 +10,7 @@
 
 ## 当前进度：阶段二第 2 步，带预算的单路工具循环
 
-单路三个真实样例均符合预期，阶段一受控验收完成，见 [单路基线](docs/BASELINE.md)。工具循环54项测试已通过服务器。真实观察T001只执行模型1次、工具0次，尚未验证自主查阅，当前先核对既有报告配置；并行和独立复核未实现。
+单路三个真实样例均符合预期，阶段一受控验收完成，见 [单路基线](docs/BASELINE.md)。工具循环54项服务器测试通过；T001确认工具配置存在，但实际未选择工具。现增加 [跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) 的5项离线检查；真实自主查阅仍待，并行和独立复核未实现。
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
@@ -35,7 +35,7 @@
 
 需要 Git、Python 3.10 或更高版本。前两步只有标准库，无需 pip 安装或模型密钥。
 
-本节前两步仍可只用标准库运行。当前全套有54项测试（原44项加工具循环10项）。缺少图或模型依赖时相关测试会 skipped，不代表测试通过；请使用已安装 requirements.txt 的项目虚拟环境执行全套。
+本节前两步仍可只用标准库运行。当前全套有59项测试（原54项加调用约束样例5项）。缺少图或模型依赖时相关测试会 skipped，不代表测试通过；请使用已安装 requirements.txt 的项目虚拟环境执行全套。
 
 ```bash
 git clone https://gitee.com/FLAME-1207/langgraph-code-review.git
@@ -101,7 +101,7 @@ START → prepare_review ── 有变更 → collect_context → END
 - 有变更时输出与直接收集材料一致，`status=context_ready`，规则哈希等于 head_sha。
 - 将 `--head buggy` 改成 `--head base`，应返回 `no_changes`，不进入收集节点，coverage 为 not_collected。
 - 非法提交、缺少规则等失败抛给调用方，命令非零退出，不展示成评审通过。
-- 本节最初验证时有17项测试；当前安装依赖后全套有54项，应无 skipped。图测试通过真实 updates 事件检查节点顺序、部分更新和跳过路径。
+- 本节最初验证时有17项测试；当前安装依赖后全套有59项，应无 skipped。图测试通过真实 updates 事件检查节点顺序、部分更新和跳过路径。
 - 本步没有模拟审查答案，没有模型、检查点或持久记忆；只验证真实图的材料传递和调度。
 
 API 依据：[LangGraph Graph API](https://github.com/langchain-ai/docs/blob/main/src/oss/langgraph/graph-api.mdx)。
@@ -157,7 +157,7 @@ git pull
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-本节交付时有36项测试；当前全套54项，应无 skipped。单路10项集成测试通过 httpx.MockTransport 模拟 HTTP，覆盖正常/零候选、非法输出、截断、HTTP 500 不重试、空差异不请求、提示词预算、规则版本、报告不可覆盖及 CLI 退出码。
+本节交付时有36项测试；当前全套59项，应无 skipped。单路10项集成测试通过 httpx.MockTransport 模拟 HTTP，覆盖正常/零候选、非法输出、截断、HTTP 500 不重试、空差异不请求、提示词预算、规则版本、报告不可覆盖及 CLI 退出码。
 
 离线通过后，先只运行一次 `base→buggy` 的真实审查：
 
@@ -227,11 +227,11 @@ git pull
 .venv/bin/python demo_fixture.py --cross-file
 ```
 
-预期54项测试通过，无 skipped；创建新的 data/cross_file_repo，包含 context-base/context-head。调用方 caller.cpp 在这两个版本间不变，仅 read_value.cpp 发生边界变更。脚本不覆盖已有目录，也不改原 data/demo_repo；首次创建即可。
+该步最初有54项测试，现全套59项，应无 skipped；创建data/cross_file_repo，包含context-base/context-head。调用方caller.cpp在两个版本间不变，仅read_value.cpp发生边界变更。该样例已创建，无需重复执行；脚本不覆盖已有目录，也不改原data/demo_repo。
 
 新增10项测试用模拟HTTP驱动真实适配器、图与Git，覆盖搜索→读取→最终候选、工具ID配对、用量累加、无工具直接结束、模型/工具预算、错误或截断、历史预算、非法参数、空差异及CLI入口。这不证明真实模型会自主选择正确工具。
 
-离线结果与样例已回传。接下来只运行一次真实工具查阅（复用当前终端密钥，不重新创建样例）：
+以下为T001历史命令（已运行且工具0次，不要重复；当前下一步见本节末尾的新对照链接）：
 
 ```bash
 .venv/bin/python -m code_review --repo data/cross_file_repo --base context-base --head context-head --intent "调整 read_value 的边界检查条件" --review-tools
@@ -248,4 +248,4 @@ git pull
 
 本次重点核对 model_attempts/tool_attempts/coverage/context_gaps，以及报告中 tool_trace 是否出现未修改 caller.cpp 的搜索片段或读取内容；模型可仅搜索便获得足够代码，不必强制调用两个工具。若计数为零，即便正确报告边界缺陷也尚未验证真实查阅能力；若失败或不完整，保留结果先分析，不重复请求。
 
-真实观察T001已回传：工具0次，当前不要重复本节API命令。先核对同一次报告中的模式、提示词版本与工具定义；记录和后续动作见 [单路基线的T001观察](docs/BASELINE.md)。
+真实观察T001已回传并核对配置：工具0次，当前不要重复本节API命令。记录见 [单路基线的T001观察](docs/BASELINE.md)；下一步按 [跨文件调用约束验收](docs/CROSS_FILE_EVAL.md) 创建新的成对样例，先只运行新增5项检查和contract_fixture.py，不改提示词，不发API。

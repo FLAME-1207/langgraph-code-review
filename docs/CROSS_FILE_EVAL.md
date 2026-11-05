@@ -1,0 +1,43 @@
+# 跨文件调用约束验收
+
+2026-11-05。当前完成样例构建和5项离线检查；尚未真实调用模型，也未编译运行C++。
+
+## 为什么更换样例
+
+T001报告已核对：intent为作者修改目的，prompt_version=repository-review-v1，工具schema包含search_code/read_code；模型一轮stop，工具0次。配置存在，但实际没有自主查阅。原边界样例单看变更文件即可发现缺陷，不适合证明调用方检索收益。保留原结果，不重复该次API。
+
+## 成对样例
+
+两组都只修改 label.cpp，将 load_label(false) 从返回内置默认字符串改为返回 nullptr。作者意图相同：取消内置默认标签，缺少自定义标签时返回空指针，由调用方处理缺省行为。
+
+| 对照 | 标签 | 未修改的caller.cpp | 人工预期 |
+| --- | --- | --- | --- |
+| 无保护调用方 | plain-base→plain-head | 直接std::strlen(load_label(custom)) | custom=false时将空指针交给strlen，不满足前置条件，行为未定义 |
+| 有保护调用方 | guarded-base→guarded-head | 先判空，空时返回0，再对非空指针strlen | 这条空指针指控不成立，不应仅因返回nullptr而误报 |
+
+每组比较中caller.cpp都未修改；label.cpp的前后全文、diff、规则和作者意图相同，仅提交哈希不同。原始指针返回nullptr本身合法，需要调用方证据才能判断这条具体回归。
+
+首个对照的正反预期由人工根据源码与标准库前置条件判断，未用执行结果证明。被审查仓库仅有label.cpp/caller.cpp/REVIEW.md；评测说明留在本项目文档和测试中，不交给审查模型。标签名不进入初始模型材料，仅使用固定提交哈希。
+
+## 离线准备
+
+```bash
+cd /home/py/langgraph-code-review
+git pull
+.venv/bin/python -m unittest discover -s tests -p test_contract_fixture.py -v
+.venv/bin/python contract_fixture.py
+```
+
+预期5项通过，创建独立data/contract_repo。已有demo_repo、cross_file_repo和原报告不变。重复创建拒绝覆盖；无需依赖安装或API密钥。
+
+## 后续真实验收标准
+
+离线准备反馈后先安排无保护对照一次，再根据结果安排有保护对照；每轮最多4次模型/6次工具尝试，不自动反复请求。模型策略保持repository-review-v1，intent填写上述作者目的，不混入审查命令。
+
+- 报告工具轨迹应包含caller.cpp中实际使用返回值的代码；搜索片段足够时无需再read。
+- 无保护对照的候选须关联load_label(false)→strlen(nullptr)路径，主定位仍指向变更文件。
+- 有保护对照需识别判空约束，不以“可空返回值”直接认定缺陷；额外问题逐条核实。
+- 只提条件性的“调用方可能出错”却没查阅调用方，不能算本项验收通过。
+- 没有工具调用、截断、预算耗尽或结果与预期不同都如实记录，不修改作者目的以强迫得到预期答案。
+
+这些是受控样例验收，不等于完整调用图或通用检出率。通过后继续并行发现与独立复核；查阅能力属于文章AI评审层的内部机制。
