@@ -6,15 +6,17 @@
 
 **项目目标、阶段总览、验收清单与当前下一步：见 [项目路线图](docs/ROADMAP.md)。** 阶段进度统一维护在那里。
 
-## 当前进度：阶段一第 4 步，单路模型审查与本地报告
+**主体架构与原文七层对应、已接受的检索/复核约定：见 [架构说明](docs/ARCHITECTURE.md)。**
 
-单路三个真实样例均已完成并符合预期：缺陷变更指出相等边界越界，修复/干净变更零候选；共3请求、3345token。实测见 [单路基线](docs/BASELINE.md)，接口见 [单路审查契约](docs/REVIEW_CONTRACT.md)。阶段二进入设计，尚未实现并行/独立复核；36项服务器回归结果仍待补录。
+## 当前进度：阶段二第 1 步，只读仓库查询工具
+
+单路三个真实样例均符合预期，共3请求、3345token，见 [单路基线](docs/BASELINE.md)。现新增固定版本的 search_code/read_code 基础工具及8项测试；尚未绑定给模型，尚无工具循环、并行或独立复核。服务器原36项回归及新增查询测试结果待补录。
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
 新增 `--with-context`：在上述输入上补充变更文件的 base/head 全文，以及 head 提交中的根目录 REVIEW.md。默认不加此参数时保持第 1 步输出。
 
-`--graph` 仍只收集材料；新增 `--review` 显式执行单路模型审查、校验和报告。当前尚未实现：跨文件调用关系检索、独立复核、人工审批和 PR 集成。`prepared` / `context_ready` 只表示材料读取成功；`completed` 也不表示批准合并。
+`--graph` 仍只收集材料；`--review` 保持单次模型审查、校验和报告。尚未接入模型按需跨文件查阅、独立复核、人工审批和 PR 集成。`prepared` / `context_ready` 只表示材料读取成功；`completed` 也不表示批准合并。
 
 ## 阅读顺序
 
@@ -31,7 +33,7 @@
 
 需要 Git、Python 3.10 或更高版本。前两步只有标准库，无需 pip 安装或模型密钥。
 
-本节前两步仍可只用标准库运行。当前全套有 36 项测试（原 26 项加单路集成 10 项）。缺少图或模型依赖时相关测试会 skipped，不代表测试通过；请使用已安装 requirements.txt 的项目虚拟环境执行全套。
+本节前两步仍可只用标准库运行。当前全套有44项测试（原36项加查询8项）。缺少图或模型依赖时相关测试会 skipped，不代表测试通过；请使用已安装 requirements.txt 的项目虚拟环境执行全套。
 
 ```bash
 git clone https://gitee.com/FLAME-1207/langgraph-code-review.git
@@ -97,7 +99,7 @@ START → prepare_review ── 有变更 → collect_context → END
 - 有变更时输出与直接收集材料一致，`status=context_ready`，规则哈希等于 head_sha。
 - 将 `--head buggy` 改成 `--head base`，应返回 `no_changes`，不进入收集节点，coverage 为 not_collected。
 - 非法提交、缺少规则等失败抛给调用方，命令非零退出，不展示成评审通过。
-- 本节最初验证时有 17 项测试；当前安装依赖后全套有 36 项，应无 skipped。图测试通过真实 updates 事件检查节点顺序、部分更新和跳过路径。
+- 本节最初验证时有17项测试；当前安装依赖后全套有44项，应无 skipped。图测试通过真实 updates 事件检查节点顺序、部分更新和跳过路径。
 - 本步没有模拟审查答案，没有模型、检查点或持久记忆；只验证真实图的材料传递和调度。
 
 API 依据：[LangGraph Graph API](https://github.com/langchain-ai/docs/blob/main/src/oss/langgraph/graph-api.mdx)。
@@ -153,7 +155,7 @@ git pull
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-预期 36 项通过且无 skipped。新增 10 项测试通过 httpx.MockTransport 模拟 HTTP，覆盖正常/零候选、非法输出、截断、HTTP 500 不重试、空差异不请求、提示词预算、规则版本、报告不可覆盖及 CLI 退出码。
+本节交付时有36项测试；当前全套44项，应无 skipped。单路10项集成测试通过 httpx.MockTransport 模拟 HTTP，覆盖正常/零候选、非法输出、截断、HTTP 500 不重试、空差异不请求、提示词预算、规则版本、报告不可覆盖及 CLI 退出码。
 
 离线通过后，先只运行一次 `base→buggy` 的真实审查：
 
@@ -179,4 +181,22 @@ JSON 模式及请求字段依据 [DeepSeek JSON Output](https://api-docs.deepsee
 
 请求失败、截断或输出无效会保存已有证据，不自动重试。仓库/上下文读取失败发生在模型前，CLI 非零退出；此时运行目录可能为空。若写入报告失败，先检查终端打印的运行目录，勿直接重复付费调用。
 
-三个单路样例已回传且符合预期，详见 [单路基线](docs/BASELINE.md)，不必重复付费运行。现有数据只支持这三个样例的观察，不代表通用检出率；阶段二计划先实现两路并行发现，再增加独立复核。
+三个单路样例已回传且符合预期，详见 [单路基线](docs/BASELINE.md)，不必重复付费运行。现有数据只支持这三个样例的观察，不代表通用检出率；阶段二先接仓库查阅，再实现并行发现与独立复核。
+
+## 阶段二第 1 步：搜索与读取（离线）
+
+阅读 `code_review/repository.py`：先看 search_code/read_code，再看 _text；所有函数末尾有中文说明。
+
+```bash
+cd /home/py/langgraph-code-review
+git pull
+.venv/bin/python -m unittest discover -s tests -p test_repository.py -v
+```
+
+预期8项测试通过，无需安装新依赖或提供模型密钥。测试在临时Git仓库添加 caller.cpp，再仅修改 read_value.cpp，验证工具能找到未修改调用方；不会改动现有 data/demo_repo 或原始基线。
+
+- search_code 在固定版本做字面搜索，每条匹配附前后4行。默认5条命中、最多8条，每次最多展开6个匹配文件；截断和无法展开的文件显式记录。
+- read_code 读取明确文件和行号，最多120行；结果附版本、完整提交哈希、实际行号和总行数。
+- 每个工具结果最多16 KiB，超限明确报错，不用行数限制替代字节预算。
+- 当前只支持C++文件及根 REVIEW.md；普通搜索命中不表示已确认语义调用关系。
+- 工具尚未绑定模型，也不改变现有 --review 请求次数。下一步把查阅工具接入有共享预算的模型循环，再接并行发现和独立复核。

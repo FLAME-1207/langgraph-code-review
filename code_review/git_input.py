@@ -25,7 +25,7 @@ class ReviewInput(TypedDict):
     status: str
 
 
-def run_git(repo: Path, *args: str) -> bytes:
+def run_git(repo: Path, *args: str, allow_no_matches: bool = False) -> bytes:
     """执行只读 Git 命令，限制等待时间，并拒绝超出范围的输出。"""
     env = os.environ.copy()
     # 防止父进程中的仓库覆盖配置使 --repo 指向另一个仓库。
@@ -39,7 +39,7 @@ def run_git(repo: Path, *args: str) -> bytes:
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise InputError(f"无法读取 Git：{exc}") from exc
-    if result.returncode:
+    if result.returncode and not (allow_no_matches and result.returncode == 1 and not result.stderr):
         message = result.stderr.decode("utf-8", errors="replace").strip()
         raise InputError(f"Git 命令失败：{message}")
     # 当前面向受控小仓库；这是读取后校验，不是流式内存上限。
