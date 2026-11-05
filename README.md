@@ -4,18 +4,21 @@
 
 参考文章：[How the Claude Code team does code review](https://claude.dev/blog/solving-code-review-at-anthropic/)。本项目是独立实现，不代表 Anthropic 内部源码或技术栈。
 
-## 当前进度：第 1 步，准备 Git 输入
+## 当前进度：第 2 步，收集固定版本上下文
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
-当前尚未实现：完整源码/规则上下文收集、模型调用、LangGraph 图、独立复核、评审报告、人工审批和 PR 集成。输出的 `prepared` 只表示输入读取成功，不表示评审通过。
+新增 `--with-context`：在上述输入上补充变更文件的 base/head 全文，以及 base 提交中的根目录 REVIEW.md。默认不加此参数时保持第 1 步输出。
+
+当前尚未实现：跨文件调用关系检索、模型调用、LangGraph 图、独立复核、评审报告、人工审批和 PR 集成。`prepared` / `context_ready` 只表示材料读取成功，不表示评审通过。
 
 ## 阅读顺序
 
 1. `code_review/git_input.py`：先读 `prepare_review`，关注版本解析、差异读取、返回字段，再读 `resolve_commit` 和 `run_git`。
-2. `code_review/__main__.py`：看终端参数如何传入 `prepare_review`，以及结果怎样输出。
-3. `demo_fixture.py`：看三个受控变更及其版本标签。
-4. `tests/test_git_input.py`：看工作区隔离、修复、干净变更和失败输入如何验证。
+2. `code_review/context.py`：先读 `collect_context`，再读 `read_committed_text`；重点理解固定哈希、blob 和基线规则。
+3. `code_review/__main__.py`：看参数如何控制两步普通函数的顺序调用。当前还没有 LangGraph 调度。
+4. `demo_fixture.py`：看三个受控变更及其版本标签。
+5. `tests/`：看工作区隔离、修复、干净变更、规则版本和失败输入如何验证。
 
 `ReviewInput` 是输入材料的类型说明，还不是完整图 State；TypedDict 不自动做运行时校验。
 
@@ -42,6 +45,23 @@ python3 -m code_review --repo data/demo_repo --base base --head base --intent "�
 ```
 
 最后一条应返回 `no_changes`。`demo_fixture.py` 仅首次运行；再次运行会提示目录已存在并退出，保留内容。以后更新本项目执行 `git pull`，不必重新创建样例。
+
+## 第 2 步：已有样例直接复用
+
+```bash
+git pull
+python3 -m unittest discover -s tests -v
+python3 -m code_review --repo data/demo_repo --base base --head buggy --intent "检查边界判断的修改" --with-context
+```
+
+预期 11 项测试通过，输出新增：
+
+- `source_context`：每个变更文件的 `path`、`base_content`、`head_content`。新增文件旧内容为 null，删除文件新内容为 null。
+- `review_rules`：来自 base 的 REVIEW.md，附规则版本哈希。本次若修改规则，修改也会作为证据读取，但采用的规则仍来自 base，避免本次变更直接放宽自己的检查要求。这是本项目的设计选择。
+- `coverage: changed_files_only`：目前只补齐变更文件全文，尚未收集其他被调用文件，不表示全仓库审查。
+- `status: context_ready`：材料就绪，还没有模型结论。
+
+上下文目前支持 C++ 后缀 `.cpp/.cc/.cxx/.h/.hpp/.hxx` 和根目录 REVIEW.md。base 必须有该规则文件。其他变更文件、二进制、链接/子模块或大小超限均明确失败，不静默跳过。单个文件读取前检查不超过 96 KiB，源码与规则总计不超过 512 KiB；这不是模型 token 预算，模型接入时另行控制。源码和规则作为数据读取，绝不执行仓库代码。
 
 Windows 可用 Python 可执行文件替换命令中的 `python3`，在项目根目录执行。
 

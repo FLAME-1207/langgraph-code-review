@@ -5,6 +5,7 @@ import json
 import sys
 
 from .git_input import InputError, prepare_review
+from .context import collect_context
 
 
 def main() -> int:
@@ -14,9 +15,12 @@ def main() -> int:
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", required=True)
     parser.add_argument("--intent", required=True)
+    parser.add_argument("--with-context", action="store_true", help="补充固定版本的源码和评审规则")
     args = parser.parse_args()
     try:
         snapshot = prepare_review(args.repo, args.base, args.head, args.intent)
+        if args.with_context:
+            snapshot = collect_context(snapshot)
     except InputError as exc:
         print(f"输入准备失败：{exc}", file=sys.stderr)
         return 2
