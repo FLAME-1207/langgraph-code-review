@@ -15,7 +15,7 @@ def main() -> int:
     parser.add_argument("--repo", required=True)
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", required=True)
-    parser.add_argument("--intent", required=True)
+    parser.add_argument("--intent", required=True, help="作者本次修改的目的，不是审查指令")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--with-context", action="store_true", help="直接调用函数补充源码和规则")
     mode.add_argument("--graph", action="store_true", help="由 LangGraph 调度输入准备和上下文收集")

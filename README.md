@@ -14,6 +14,8 @@
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
+`--intent` 始终表示作者本次修改的目的，相当于 PR 描述中的“为什么改”；它作为业务数据放入提示词，不承担“如何审查”的系统指令职责。是否查阅调用方、如何调用工具、预算与输出格式由系统提示词/工具指令控制，不要求作者每次在 intent 里手工下命令。
+
 新增 `--with-context`：在上述输入上补充变更文件的 base/head 全文，以及 head 提交中的根目录 REVIEW.md。默认不加此参数时保持第 1 步输出。
 
 `--graph` 只收集材料；`--review` 保持单次模型审查；`--review-tools` 显式启用按需查阅循环。独立复核、人工审批和 PR 集成未实现。`prepared` / `context_ready` 只表示材料读取成功；`completed` 也不表示批准合并。
@@ -40,7 +42,7 @@ git clone https://gitee.com/FLAME-1207/langgraph-code-review.git
 cd langgraph-code-review
 python3 -m unittest discover -s tests -v
 python3 demo_fixture.py
-python3 -m code_review --repo data/demo_repo --base base --head buggy --intent "检查边界判断的修改"
+python3 -m code_review --repo data/demo_repo --base base --head buggy --intent "调整 read_value 的边界检查条件"
 ```
 
 预期：测试通过；最后命令输出 `status: prepared`、两个完整提交哈希、一个变更文件 `read_value.cpp`，diff 中显示 `>=` 变成 `>`。这是输入读取验证，尚无模型发现缺陷。
@@ -60,7 +62,7 @@ python3 -m code_review --repo data/demo_repo --base base --head base --intent "�
 ```bash
 git pull
 python3 -m unittest discover -s tests -v
-python3 -m code_review --repo data/demo_repo --base base --head buggy --intent "检查边界判断的修改" --with-context
+python3 -m code_review --repo data/demo_repo --base base --head buggy --intent "调整 read_value 的边界检查条件" --with-context
 ```
 
 第 2 步最初交付时有 12 项测试；当前全套数量见上文。输出新增：
@@ -84,7 +86,7 @@ git pull
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m unittest discover -s tests -v
-.venv/bin/python -m code_review --repo data/demo_repo --base base --head buggy --intent "检查边界判断的修改" --graph
+.venv/bin/python -m code_review --repo data/demo_repo --base base --head buggy --intent "调整 read_value 的边界检查条件" --graph
 ```
 
 `.venv` 首次创建即可，之后复用。若系统提示 venv/ensurepip 缺失，Ubuntu 可安装 `python3-venv` 后重试。此步需要联网安装依赖，但不需要模型密钥，也不调用模型。
@@ -163,7 +165,7 @@ git pull
 read -rsp "DeepSeek API Key: " DEEPSEEK_API_KEY
 echo
 export DEEPSEEK_API_KEY
-.venv/bin/python -m code_review --repo data/demo_repo --base base --head buggy --intent "检查边界判断的修改" --review
+.venv/bin/python -m code_review --repo data/demo_repo --base base --head buggy --intent "调整 read_value 的边界检查条件" --review
 ```
 
 复用此前 DeepSeek 服务，默认 `deepseek-flash`，可通过 DEEPSEEK_MODEL 指定模型；关闭思考与自动重试，max_tokens=2500。--review 最多一次请求；新 --review-tools 的独立预算见后文。60 秒为每次客户端超时配置，不承诺精确的整轮截止时间。
@@ -232,7 +234,7 @@ git pull
 离线结果与样例已回传。接下来只运行一次真实工具查阅（复用当前终端密钥，不重新创建样例）：
 
 ```bash
-.venv/bin/python -m code_review --repo data/cross_file_repo --base context-base --head context-head --intent "检查边界变更对现有调用方的影响，请定位并查阅调用方代码后给出结论" --review-tools
+.venv/bin/python -m code_review --repo data/cross_file_repo --base context-base --head context-head --intent "调整 read_value 的边界检查条件" --review-tools
 ```
 
 - 需要终端中已有的 DEEPSEEK_API_KEY；不要把此命令当成离线演示。最多4次模型调用、6次工具尝试，无自动重试。
