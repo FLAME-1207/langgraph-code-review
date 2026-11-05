@@ -6,9 +6,9 @@
 
 **项目目标、阶段总览、验收清单与当前下一步：见 [项目路线图](docs/ROADMAP.md)。** 阶段进度统一维护在那里。
 
-## 当前进度：阶段一第 3 步已验证，进入第 4 步设计
+## 当前进度：阶段一第 4 步，候选结构与离线校验
 
-第 3 步的 17 项测试已通过用户服务器验证（1.196 秒），图 CLI 返回 context_ready，规则来源哈希与 head_sha 相同。第 4 步的模型调用尚未实现，输入输出设计见 [单路审查契约](docs/REVIEW_CONTRACT.md)。
+第 3 步的 17 项测试已通过用户服务器验证（1.196 秒）。第 4 步新增候选类型、校验器及 9 项本地离线测试，服务器待反馈；模型调用尚未实现，细节见 [单路审查契约](docs/REVIEW_CONTRACT.md)。
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
@@ -31,7 +31,7 @@
 
 需要 Git、Python 3.10 或更高版本。前两步只有标准库，无需 pip 安装或模型密钥。
 
-本节前两步仍可只用标准库运行。未装 LangGraph 时，12 项基础测试执行、5 项图测试显示 skipped；这不代表图测试通过。执行第 3 步请使用下方的项目虚拟环境。
+本节前两步仍可只用标准库运行。当前全套有 26 项测试（原 17 项加候选校验 9 项）；未装 LangGraph 时，21 项非图测试执行、5 项图测试显示 skipped，这不代表图测试通过。执行图测试请使用下方的项目虚拟环境。
 
 ```bash
 git clone https://gitee.com/FLAME-1207/langgraph-code-review.git
@@ -61,7 +61,7 @@ python3 -m unittest discover -s tests -v
 python3 -m code_review --repo data/demo_repo --base base --head buggy --intent "检查边界判断的修改" --with-context
 ```
 
-预期 12 项测试通过，输出新增：
+第 2 步最初交付时有 12 项测试；当前全套数量见上文。输出新增：
 
 - `source_context`：每个变更文件的 `path`、`base_content`、`head_content`。新增文件旧内容为 null，删除文件新内容为 null。
 - `review_rules`：来自 head 的 REVIEW.md，附 head 提交哈希。本次新增或修改规则立即用于本轮审查；需要保留的旧规则应保留在 head 文件中。规则变更本身也会作为变更证据读取。
@@ -97,7 +97,7 @@ START → prepare_review ── 有变更 → collect_context → END
 - 有变更时输出与直接收集材料一致，`status=context_ready`，规则哈希等于 head_sha。
 - 将 `--head buggy` 改成 `--head base`，应返回 `no_changes`，不进入收集节点，coverage 为 not_collected。
 - 非法提交、缺少规则等失败抛给调用方，命令非零退出，不展示成评审通过。
-- 安装依赖后预期 17 项测试通过、无 skipped。图测试通过真实 updates 事件检查节点顺序、部分更新和跳过路径。
+- 本节最初验证时有 17 项测试；当前安装依赖后全套有 26 项，应无 skipped。图测试通过真实 updates 事件检查节点顺序、部分更新和跳过路径。
 - 本步没有模拟审查答案，没有模型、检查点或持久记忆；只验证真实图的材料传递和调度。
 
 API 依据：[LangGraph Graph API](https://github.com/langchain-ai/docs/blob/main/src/oss/langgraph/graph-api.mdx)。
@@ -116,3 +116,20 @@ API 依据：[LangGraph Graph API](https://github.com/langchain-ai/docs/blob/mai
 ## 后续路线
 
 各阶段目标、完成标准与状态统一见 [项目路线图](docs/ROADMAP.md)，随实际交付和验证结果更新。
+
+## 第 4 步第一部分：候选校验（离线）
+
+重点阅读 `code_review/findings.py`：先读 `validate_response`，再读 `candidate_errors`。所有函数末尾有中文说明。校验器目前独立运行，`--graph` 仍然只有两个材料收集节点。
+
+复用已有虚拟环境和样例，无需安装新依赖：
+
+```bash
+cd /home/py/langgraph-code-review
+git pull
+.venv/bin/python -m unittest discover -s tests -p test_findings.py -v
+.venv/bin/python demo_validation.py
+```
+
+预期 9 项新测试通过，演示依次输出 `validated`、`validated`、`incomplete`、`invalid_output`。演示输入是人工响应，不是模型结果。有效候选仍带 `verification_status: unverified`。
+
+`raw_response` 保存原文，`candidate_findings` 保存已解析的原始候选，`findings` 保存通过定位校验的子集，`validation_errors` 记录被拒原因。输出错误不能变成“无问题”，部分通过不能变成完整成功。尚未检查推理真实性，也未生成评审报告。
