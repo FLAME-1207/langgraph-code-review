@@ -17,6 +17,7 @@ class ContextTests(unittest.TestCase):
         self.addCleanup(self._temp.cleanup)
         self._repo = Path(self._temp.name) / "demo"
         create_demo(self._repo)
+    # setUp: 创建独立受控仓库。
 
     def _git(self, *args: str) -> None:
         """提交测试变更，禁止签名和外部提交钩子。"""
@@ -26,6 +27,7 @@ class ContextTests(unittest.TestCase):
             "-c", "commit.gpgsign=false",
             "-c", f"core.hooksPath={self._repo / 'empty-template'}", *args,
         ], capture_output=True, check=True)
+    # _git: 提交测试变更，禁止签名和外部提交钩子。
 
     def test_frozen_sources_and_rules_ignore_worktree_and_tag_moves(self) -> None:
         """修改工作区和移动标签后，之前准备的快照仍读取原提交。"""
@@ -41,6 +43,7 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(context["review_rules"]["content"].replace("\r\n", "\n"), RULES)
         self.assertEqual(context["review_rules"]["commit_sha"], snapshot["base_sha"])
         self.assertEqual(context["status"], "context_ready")
+    # test_frozen_sources_and_rules_ignore_worktree_and_tag_moves: 修改工作区和移动标签后，之前准备的快照仍读取原提交。
 
     def test_rules_are_from_base_when_head_changes_rules(self) -> None:
         """本次规则变更可被审查，但不立刻替换本次采用的基线规则。"""
@@ -51,6 +54,7 @@ class ContextTests(unittest.TestCase):
         self.assertIn("read_value", context["review_rules"]["content"])
         rules_file = next(item for item in context["source_context"] if item["path"] == "REVIEW.md")
         self.assertIn("NEW RULES", rules_file["head_content"])
+    # test_rules_are_from_base_when_head_changes_rules: 本次规则变更可被审查，但不立刻替换本次采用的基线规则。
 
     def test_added_and_deleted_files(self) -> None:
         """新增文件的旧内容、删除文件的新内容明确为 None。"""
@@ -62,6 +66,7 @@ class ContextTests(unittest.TestCase):
         files = {item["path"]: item for item in context["source_context"]}
         self.assertIsNone(files["extra.hpp"]["base_content"])
         self.assertIsNone(files["read_value.cpp"]["head_content"])
+    # test_added_and_deleted_files: 新增文件的旧内容、删除文件的新内容明确为 None。
 
     def test_binary_and_large_sources_fail(self) -> None:
         """二进制文件及超限源码不能被静默当作完整上下文。"""
@@ -72,6 +77,7 @@ class ContextTests(unittest.TestCase):
                 self._git("commit", "-m", "Unsupported source")
                 with self.assertRaises(InputError):
                     collect_context(prepare_review(self._repo, "base", "HEAD", "检查"))
+    # test_binary_and_large_sources_fail: 二进制文件及超限源码不能被静默当作完整上下文。
 
     def test_unsupported_file_and_missing_rules_fail(self) -> None:
         """未覆盖文件类型和缺失基线规则必须显式失败。"""
@@ -85,6 +91,7 @@ class ContextTests(unittest.TestCase):
         self._git("commit", "-m", "Remove rules")
         with self.assertRaises(InputError):
             collect_context(prepare_review(self._repo, "HEAD", "base", "检查"))
+    # test_unsupported_file_and_missing_rules_fail: 未覆盖文件类型和缺失基线规则必须显式失败。
 
     def test_no_changes_needs_no_context(self) -> None:
         """无差异保留 no_changes，不收集源码或规则。"""
@@ -92,6 +99,7 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(context["status"], "no_changes")
         self.assertEqual(context["source_context"], [])
         self.assertIsNone(context["review_rules"])
+    # test_no_changes_needs_no_context: 无差异保留 no_changes，不收集源码或规则。
 
 
 if __name__ == "__main__":

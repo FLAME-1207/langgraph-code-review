@@ -55,6 +55,7 @@ def read_committed_text(repo: Path, commit_sha: str, path: str) -> str | None:
     if b"\0" in raw:
         raise InputError(f"不支持含 NUL 的二进制文件：{path}")
     return decode_text(raw)
+# read_committed_text: 读取提交中的普通 UTF-8 文件；不存在返回 None，不跟随链接或读取工作区。
 
 
 def collect_context(snapshot: ReviewInput) -> ReviewContext:
@@ -91,3 +92,4 @@ def collect_context(snapshot: ReviewInput) -> ReviewContext:
         })
     result["status"] = "context_ready"
     return result
+# collect_context: 为输入快照补充变更文件的前后全文，以及 base 中的仓库级评审规则。

@@ -41,6 +41,7 @@ def create_demo(repo: Path) -> None:
             "-c", "core.autocrlf=false", "-c", f"core.hooksPath={empty_template}",
             *args,
         ], check=True, capture_output=True)
+    # git: 执行样例仓库命令，为样例提交设置局部身份并禁用钩子。
 
     git("init", f"--template={empty_template}")
     source = repo / "read_value.cpp"
@@ -60,6 +61,7 @@ def create_demo(repo: Path) -> None:
         git("add", "read_value.cpp")
         git("commit", "-m", message)
         git("tag", tag)
+# create_demo: 在新目录创建 base、buggy、fixed、clean 标签，已有目录则停止。
 
 
 def main() -> int:
@@ -76,6 +78,7 @@ def main() -> int:
     print(f"已创建样例仓库：{repo}")
     print("可比较：base→buggy、buggy→fixed、fixed→clean")
     return 0
+# main: 创建默认演示仓库并打印位置，不覆盖已有演示。
 
 
 if __name__ == "__main__":

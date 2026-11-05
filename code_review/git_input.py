@@ -46,6 +46,7 @@ def run_git(repo: Path, *args: str) -> bytes:
     if len(result.stdout) > MAX_OUTPUT_BYTES:
         raise InputError("Git 输出超过 2 MiB；请缩小此次评审范围。")
     return result.stdout
+# run_git: 执行只读 Git 命令，限制等待时间，并拒绝超出范围的输出。
 
 
 def decode_text(data: bytes) -> str:
@@ -54,6 +55,7 @@ def decode_text(data: bytes) -> str:
         return data.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise InputError("第一版只支持 UTF-8 文本及文件名。") from exc
+# decode_text: 严格读取 UTF-8，避免替换乱码后悄悄丢失代码证据。
 
 
 def resolve_commit(repo: Path, revision: str) -> str:
@@ -63,6 +65,7 @@ def resolve_commit(repo: Path, revision: str) -> str:
     return decode_text(run_git(
         repo, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}",
     )).strip()
+# resolve_commit: 把分支、标签或提交名解析为固定的完整提交哈希。
 
 
 def prepare_review(repo: str | Path, base: str, head: str, intent: str) -> ReviewInput:
@@ -96,3 +99,4 @@ def prepare_review(repo: str | Path, base: str, head: str, intent: str) -> Revie
         "changed_files": changed_files, "diff": diff,
         "status": "prepared" if changed_files else "no_changes",
     }
+# prepare_review: 校验输入，比较两个提交的树，返回后续节点所需的任务材料。

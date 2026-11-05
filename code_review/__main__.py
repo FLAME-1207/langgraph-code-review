@@ -26,6 +26,7 @@ def main() -> int:
         return 2
     print(json.dumps(snapshot, ensure_ascii=False, indent=2))
     return 0
+# main: 解析命令行参数，将输入材料打印为 JSON，失败时返回非零退出码。
 
 
 if __name__ == "__main__":
