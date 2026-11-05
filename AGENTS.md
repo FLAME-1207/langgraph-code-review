@@ -7,3 +7,4 @@
 - 自行定义的类实例成员变量以 `_` 开头；TypedDict 字段属于业务数据键，保持既定 State/JSON 字段名。
 - 沿用本地 Git + Gitee + 用户手动在服务器运行的流程，当前分支 master；不直接 SSH 操作。
 - Gitee：https://gitee.com/FLAME-1207/langgraph-code-review.git 。服务器目录：`/home/py/langgraph-code-review`。
+- 用户于 2026-11-05 指定：评审采用固定 head 提交中的 REVIEW.md，本次规则新增/修改立即生效；需要继续保留的规则由作者保留在 head 中。输出记录 head 哈希，规则缺失明确失败，不自动退回 base。

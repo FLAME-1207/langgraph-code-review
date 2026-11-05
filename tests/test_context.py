@@ -41,20 +41,35 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(source["base_content"].replace("\r\n", "\n"), BASE_SOURCE)
         self.assertIn("index > values.size()", source["head_content"])
         self.assertEqual(context["review_rules"]["content"].replace("\r\n", "\n"), RULES)
-        self.assertEqual(context["review_rules"]["commit_sha"], snapshot["base_sha"])
+        self.assertEqual(context["review_rules"]["commit_sha"], snapshot["head_sha"])
         self.assertEqual(context["status"], "context_ready")
     # test_frozen_sources_and_rules_ignore_worktree_and_tag_moves: 修改工作区和移动标签后，之前准备的快照仍读取原提交。
 
-    def test_rules_are_from_base_when_head_changes_rules(self) -> None:
-        """本次规则变更可被审查，但不立刻替换本次采用的基线规则。"""
+    def test_rules_are_from_head_when_head_changes_rules(self) -> None:
+        """规则与代码一起变更时，本轮直接采用 head 中的新规则。"""
         (self._repo / "REVIEW.md").write_text("NEW RULES\n", encoding="utf-8")
         self._git("add", "REVIEW.md")
         self._git("commit", "-m", "Change rules")
         context = collect_context(prepare_review(self._repo, "base", "HEAD", "调整规则"))
-        self.assertIn("read_value", context["review_rules"]["content"])
+        self.assertEqual(context["review_rules"]["content"].strip(), "NEW RULES")
+        self.assertEqual(context["review_rules"]["commit_sha"], context["head_sha"])
         rules_file = next(item for item in context["source_context"] if item["path"] == "REVIEW.md")
         self.assertIn("NEW RULES", rules_file["head_content"])
-    # test_rules_are_from_base_when_head_changes_rules: 本次规则变更可被审查，但不立刻替换本次采用的基线规则。
+    # test_rules_are_from_head_when_head_changes_rules: 规则与代码一起变更时，本轮直接采用 head 中的新规则。
+
+    def test_rules_can_be_added_in_head(self) -> None:
+        """base 没有规则时，允许本次 head 新增规则并立即使用。"""
+        self._git("rm", "REVIEW.md")
+        self._git("commit", "-m", "Remove old rules")
+        without_rules = prepare_review(self._repo, "clean", "HEAD", "删除规则")["head_sha"]
+        (self._repo / "REVIEW.md").write_text("ADDED RULES\n", encoding="utf-8")
+        self._git("add", "REVIEW.md")
+        self._git("commit", "-m", "Add review rules")
+        context = collect_context(prepare_review(self._repo, without_rules, "HEAD", "新增规则"))
+        self.assertEqual(context["review_rules"]["content"].strip(), "ADDED RULES")
+        self.assertEqual(context["review_rules"]["commit_sha"], context["head_sha"])
+        self.assertIsNone(context["source_context"][0]["base_content"])
+    # test_rules_can_be_added_in_head: base 没有规则时，允许本次 head 新增规则并立即使用。
 
     def test_added_and_deleted_files(self) -> None:
         """新增文件的旧内容、删除文件的新内容明确为 None。"""
@@ -80,7 +95,7 @@ class ContextTests(unittest.TestCase):
     # test_binary_and_large_sources_fail: 二进制文件及超限源码不能被静默当作完整上下文。
 
     def test_unsupported_file_and_missing_rules_fail(self) -> None:
-        """未覆盖文件类型和缺失基线规则必须显式失败。"""
+        """未覆盖文件类型和 head 缺失规则必须显式失败，不回退到旧规则。"""
         (self._repo / "note.txt").write_text("note", encoding="utf-8")
         self._git("add", "note.txt")
         self._git("commit", "-m", "Add unsupported file")
@@ -89,9 +104,9 @@ class ContextTests(unittest.TestCase):
         (self._repo / "REVIEW.md").unlink()
         self._git("add", "-A")
         self._git("commit", "-m", "Remove rules")
-        with self.assertRaises(InputError):
-            collect_context(prepare_review(self._repo, "HEAD", "base", "检查"))
-    # test_unsupported_file_and_missing_rules_fail: 未覆盖文件类型和缺失基线规则必须显式失败。
+        with self.assertRaisesRegex(InputError, "head 提交中缺少 REVIEW.md"):
+            collect_context(prepare_review(self._repo, "clean", "HEAD", "检查"))
+    # test_unsupported_file_and_missing_rules_fail: 未覆盖文件类型和 head 缺失规则必须显式失败，不回退到旧规则。
 
     def test_no_changes_needs_no_context(self) -> None:
         """无差异保留 no_changes，不收集源码或规则。"""

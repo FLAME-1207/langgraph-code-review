@@ -59,7 +59,7 @@ def read_committed_text(repo: Path, commit_sha: str, path: str) -> str | None:
 
 
 def collect_context(snapshot: ReviewInput) -> ReviewContext:
-    """为输入快照补充变更文件的前后全文，以及 base 中的仓库级评审规则。"""
+    """为输入快照补充变更文件的前后全文，以及 head 中的仓库级评审规则。"""
     result: ReviewContext = {
         **snapshot, "source_context": [], "review_rules": None,
         "coverage": "changed_files_only",
@@ -69,11 +69,11 @@ def collect_context(snapshot: ReviewInput) -> ReviewContext:
 
     repo = Path(snapshot["repo"])
     base_sha, head_sha = snapshot["base_sha"], snapshot["head_sha"]
-    rules = read_committed_text(repo, base_sha, "REVIEW.md")
+    rules = read_committed_text(repo, head_sha, "REVIEW.md")
     if rules is None:
-        raise InputError("base 提交中缺少 REVIEW.md；请先提交仓库评审规则。")
+        raise InputError("head 提交中缺少 REVIEW.md；请先提交仓库评审规则。")
     result["review_rules"] = {
-        "path": "REVIEW.md", "commit_sha": base_sha, "content": rules,
+        "path": "REVIEW.md", "commit_sha": head_sha, "content": rules,
     }
     context_bytes = len(rules.encode("utf-8"))
     for changed in snapshot["changed_files"]:
@@ -92,4 +92,4 @@ def collect_context(snapshot: ReviewInput) -> ReviewContext:
         })
     result["status"] = "context_ready"
     return result
-# collect_context: 为输入快照补充变更文件的前后全文，以及 base 中的仓库级评审规则。
+# collect_context: 为输入快照补充变更文件的前后全文，以及 head 中的仓库级评审规则。

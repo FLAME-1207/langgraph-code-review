@@ -41,12 +41,14 @@
 | 项目 | 当前事实 |
 | --- | --- |
 | 阶段一第 1 步：固定 Git 输入 | 已实现；5 项本地测试通过；用户服务器 5 项测试及 `prepared` 输出通过 |
-| 阶段一第 2 步：源码与规则上下文 | 已实现；包含前一步在内共 11 项本地测试及 CLI 通过；服务器待反馈 |
+| 阶段一第 2 步：源码与规则上下文 | 已实现；包含前一步在内共 12 项本地测试及 CLI 通过；服务器待反馈 |
 | 模型调用 / LangGraph 图 | 尚未实现 |
 | 独立复核 / 人工处理 / PR 集成 | 尚未实现 |
 | 真实模型质量与成本对比 | 尚未测量 |
 
 当前覆盖仅为变更 C++ 文件与根目录 REVIEW.md。`prepared`、`context_ready` 表示材料就绪，不是评审通过；当前没有模型结论。
+
+规则策略（2026-11-05 用户指定）：使用固定 head 中的 REVIEW.md，本次规则修改立即生效；需要保留的旧规则由作者写在 head 中。规则来源哈希必须等于 head_sha，缺少规则明确失败，不自动回退 base。工作区未提交的规则修改仍不参与本轮。
 
 ## 3. 阶段总览
 
@@ -73,9 +75,9 @@
 ### 步骤 2：固定版本上下文 — 已实现，服务器待验证
 
 - [x] 读取变更文件在 base/head 中的完整内容，增删文件明确表示缺失版本。
-- [x] 从 base 中读取 REVIEW.md，记录规则来源版本。
+- [x] 从 head 中读取 REVIEW.md，记录规则来源版本；本次规则修改立即生效。
 - [x] 声明覆盖范围；不支持类型、超限等情况明确失败。
-- [x] 本地累计 11 项测试和实际 CLI 输出通过。
+- [x] 本地累计 12 项测试和实际 CLI 输出通过。
 - [ ] 用户服务器运行新测试与 `--with-context` 并反馈。
 
 阅读：`code_review/context.py`、`tests/test_context.py`。
@@ -135,7 +137,7 @@ python3 -m unittest discover -s tests -v
 python3 -m code_review --repo data/demo_repo --base base --head buggy --intent "检查边界判断的修改" --with-context
 ```
 
-预期 11 项测试通过，输出 `source_context`、`review_rules`、`coverage: changed_files_only` 及 `status: context_ready`。不用再次创建 demo，也无需模型密钥。收到实际结果后更新步骤 2 的服务器状态，接步骤 3。
+预期 12 项测试通过，输出 `source_context`、`review_rules`、`coverage: changed_files_only` 及 `status: context_ready`。不用再次创建 demo，也无需模型密钥。收到实际结果后更新步骤 2 的服务器状态，接步骤 3。
 
 ## 7. 交付与验证记录
 
@@ -145,6 +147,7 @@ python3 -m code_review --repo data/demo_repo --base base --head buggy --intent "
 | `94a39fb` | 固定版本全文与基线规则收集 | 本地累计 11 项测试及 CLI 通过；服务器待反馈 |
 | `f9dc3b2` | 24 个函数补充末尾中文说明，记录协作约定 | AST 对比无变化；注释变更未重跑业务测试 |
 | 路线图文档（2026-11-05） | 建立本文件、README 入口及随交付更新约定 | 文档检查；不改变业务代码或服务器验收状态 |
+| head 规则策略（2026-11-05） | 按用户要求将规则来源从 base 改为 head，同步测试与文档 | 本地累计 12 项测试；覆盖规则变更立即生效、head 新增规则、缺失规则失败及版本隔离；服务器待反馈 |
 
 ## 8. 更新约定
 
