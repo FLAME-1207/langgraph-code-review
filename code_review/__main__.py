@@ -1,7 +1,8 @@
-"""命令行入口：当前只输出 Git 输入快照，不生成评审结论。"""
+"""命令行入口：区分材料收集与显式的真实模型审查。"""
 
 import argparse
 import json
+import os
 import sys
 
 from .git_input import InputError, prepare_review
@@ -9,8 +10,8 @@ from .context import collect_context
 
 
 def main() -> int:
-    """解析命令行参数，将输入材料打印为 JSON，失败时返回非零退出码。"""
-    parser = argparse.ArgumentParser(description="读取指定 Git 提交的差异（不调用模型）")
+    """解析参数，按模式收集材料或执行模型审查，输出摘要和准确退出码。"""
+    parser = argparse.ArgumentParser(description="固定版本代码评审；仅 --review 会调用真实模型")
     parser.add_argument("--repo", required=True)
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", required=True)
@@ -18,9 +19,32 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--with-context", action="store_true", help="直接调用函数补充源码和规则")
     mode.add_argument("--graph", action="store_true", help="由 LangGraph 调度输入准备和上下文收集")
+    mode.add_argument("--review", action="store_true", help="真实模型单路审查，保存报告；最多一次模型请求")
+    parser.add_argument("--reports-dir", default="reports", help="--review 的本地运行记录根目录")
     args = parser.parse_args()
     try:
-        if args.graph:
+        if args.review:
+            try:
+                from .model import DeepSeekReviewer
+                from .reports import create_report_dir
+                from .review_graph import build_review_graph
+            except ModuleNotFoundError as exc:
+                raise InputError("模型依赖未就绪，请在项目虚拟环境中 pip install -r requirements.txt。") from exc
+            key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+            if not key:
+                raise InputError("请在服务器终端设置 DEEPSEEK_API_KEY；不要把密钥发送到聊天或写进源码。")
+            client = DeepSeekReviewer(key, os.environ.get("DEEPSEEK_MODEL", "deepseek-flash"))
+            directory = create_report_dir(args.reports_dir)
+            print(f"运行记录目录：{directory}", file=sys.stderr, flush=True)
+            snapshot = build_review_graph(client, directory).invoke({
+                "repo": args.repo, "base": args.base, "head": args.head, "intent": args.intent,
+            })
+            print(json.dumps({name: snapshot.get(name) for name in (
+                "review_id", "status", "validation_status", "finish_reason", "requested_model", "model",
+                "usage", "model_attempts", "model_elapsed_seconds", "findings", "validation_errors", "errors", "report_paths",
+            )}, ensure_ascii=False, indent=2))
+            return 0 if snapshot["status"] in {"completed", "no_changes"} else 3
+        elif args.graph:
             try:
                 from .graph import build_graph
             except ModuleNotFoundError as exc:
@@ -33,11 +57,14 @@ def main() -> int:
             if args.with_context:
                 snapshot = collect_context(snapshot)
     except InputError as exc:
-        print(f"输入准备失败：{exc}", file=sys.stderr)
+        print(f"评审未完成：{exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"本地记录读写失败：{exc}；如已调用模型，请先查看运行目录。", file=sys.stderr)
         return 2
     print(json.dumps(snapshot, ensure_ascii=False, indent=2))
     return 0
-# main: 解析命令行参数，将输入材料打印为 JSON，失败时返回非零退出码。
+# main：解析参数并选择材料模式或真实审查，输出结果与失败退出码。
 
 
 if __name__ == "__main__":

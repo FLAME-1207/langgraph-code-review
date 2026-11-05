@@ -1,0 +1,56 @@
+"""将版本证据、原始输出和处理结果保存为本地独立运行记录。"""
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+from uuid import uuid4
+
+
+def create_report_dir(root: str | Path) -> Path:
+    """在请求前创建新运行目录，先检查写入位置，不覆盖旧结果。"""
+    root = Path(root).expanduser().resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    name = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid4().hex[:12]
+    directory = root / name
+    directory.mkdir()
+    return directory
+# create_report_dir：为本轮评审创建唯一目录，避免覆盖之前的原始记录。
+
+
+def write_reports(state: dict, directory: Path) -> dict[str, str]:
+    """保存完整 JSON 证据和便于阅读的 Markdown，使用独占创建。"""
+    paths = {"json": str(directory / "review.json"), "markdown": str(directory / "review.md")}
+    record = {**state, "report_paths": paths}
+    with (directory / "review.json").open("x", encoding="utf-8") as stream:
+        json.dump(record, stream, ensure_ascii=False, indent=2)
+    lines = [
+        "# 单路代码评审报告", "", f"运行：{state['review_id']}",
+        f"状态：{state['status']}", f"版本：{state['base_sha']} → {state['head_sha']}",
+        f"规则版本：{(state.get('review_rules') or {}).get('commit_sha', '未收集')}",
+        f"覆盖：{state['coverage']}", f"校验：{state['validation_status']}",
+        f"模型用量：{json.dumps(state.get('usage'), ensure_ascii=False)}", "",
+        "候选未经独立语义复核。completed 仅表示流程和程序校验完成，不表示批准合并。",
+        "未执行编译、测试或漏洞复现；详细原始响应、证据快照与错误见 review.json。", "",
+    ]
+    for finding in state["findings"]:
+        lines.extend([
+            f"## {finding['id']} {finding['title']}", "",
+            f"位置：{finding['path']}:{finding['start_line']}-{finding['end_line']}",
+            f"严重程度：{finding['severity']}；来源：{finding['origin']}；复核：unverified",
+            f"触发条件：{finding['trigger']}", f"影响：{finding['impact']}",
+            f"源码证据：{finding['evidence']}", f"建议：{finding['suggested_fix']}", "",
+        ])
+    if not state["findings"]:
+        if state["status"] == "completed":
+            lines.append("本轮模型未报告候选问题，不保证代码没有缺陷。")
+        elif state["status"] == "no_changes":
+            lines.append("没有待审查差异，未调用模型。")
+        else:
+            lines.append("本轮失败或不完整，不能解释为未发现问题。")
+    lines.extend(["", "## 处理错误", "", json.dumps({
+        "errors": state["errors"], "validation_errors": state["validation_errors"],
+    }, ensure_ascii=False, indent=2)])
+    with (directory / "review.md").open("x", encoding="utf-8") as stream:
+        stream.write("\n".join(lines) + "\n")
+    return paths
+# write_reports：保存带固定版本、原始响应及错误的报告，失败与零候选分别说明。

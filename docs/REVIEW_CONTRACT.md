@@ -1,6 +1,6 @@
 # 单路模型审查的输入与输出设计
 
-状态：2026-11-05 已实现候选类型及独立校验器（code_review/findings.py），9 项本地离线测试通过。尚未接入图、模型调用或报告生成。
+状态：2026-11-05 校验器9项测试与人工演示已通过服务器。现已接入单路审查图、DeepSeek 模型适配及报告生成，真实 API 及评审质量尚待服务器验证；本地使用模拟 HTTP 检验真实适配器和完整图。
 
 ## 本步目标
 
@@ -79,7 +79,7 @@ prepare_review → collect_context → review_change → validate_findings → w
 - validation_errors：无法接受候选的原因；存在未处理错误时本轮不可标记为完整成功。
 - 独立语义复核在阶段二加入，不用同一个“校验通过”状态代替。
 
-校验函数 `validate_response(raw_response, context)` 返回独立结果，暂未添加到图 State：
+校验函数 `validate_response(raw_response, context)` 返回结果；`--review` 的 validate_findings 节点将其写入 LiveState：
 
 | validation_status | 含义 |
 | --- | --- |
@@ -95,7 +95,7 @@ review_id、候选 ID、实际提交哈希、模型标识、提示词版本、�
 
 ## 接下来的实现顺序
 
-1. 已完成候选数据契约和程序校验，9 项离线测试通过，服务器待反馈；`demo_validation.py` 使用真实 Git 样例和人工响应演示四种校验结果。
-2. 构建提示词，接入真实模型，保留请求材料版本和原始响应；模型客户端放运行依赖，密钥不进 State。
-3. 将审查、校验和报告节点接到图中，显式调用真实模型；初次单次运行不加自动修订/重试循环。
-4. 实际运行 buggy、fixed、clean 三个变更，人工核对输出，保留漏报/误报和成本，形成单路基线。
+1. 已完成候选数据契约与校验，9 项测试及人工演示通过服务器。
+2. 已构建提示词与真实模型调用代码，保留固定证据、完整提示词、原始响应；模型客户端作为构图依赖，密钥不进 State。首次真实运行待服务器。
+3. 已接入 review_change/validate_findings/write_report，--review 显式调用，关闭自动修订/重试；--graph 保持材料模式。
+4. 待实际运行 buggy、fixed、clean 三个变更并人工核对，保留漏报/误报和用量，形成单路基线。首次先运行 buggy 一次。

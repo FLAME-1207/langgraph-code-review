@@ -6,15 +6,15 @@
 
 **项目目标、阶段总览、验收清单与当前下一步：见 [项目路线图](docs/ROADMAP.md)。** 阶段进度统一维护在那里。
 
-## 当前进度：阶段一第 4 步，候选结构与离线校验
+## 当前进度：阶段一第 4 步，单路模型审查与本地报告
 
-第 3 步的 17 项测试已通过用户服务器验证（1.196 秒）。第 4 步新增候选类型、校验器及 9 项本地离线测试，服务器待反馈；模型调用尚未实现，细节见 [单路审查契约](docs/REVIEW_CONTRACT.md)。
+第 3 步的 17 项测试和候选校验的 9 项测试及人工演示均通过用户服务器验证。现已实现真实模型调用、校验和本地报告；本地用模拟 HTTP 测试真实适配器和图，真实服务调用及质量待用户服务器验证。细节见 [单路审查契约](docs/REVIEW_CONTRACT.md)。
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
 新增 `--with-context`：在上述输入上补充变更文件的 base/head 全文，以及 head 提交中的根目录 REVIEW.md。默认不加此参数时保持第 1 步输出。
 
-新增 `--graph`：由真实 LangGraph 图调度已有的输入准备与上下文收集。当前尚未实现：跨文件调用关系检索、模型调用、独立复核、评审报告、人工审批和 PR 集成。`prepared` / `context_ready` 只表示材料读取成功，不表示评审通过。
+`--graph` 仍只收集材料；新增 `--review` 显式执行单路模型审查、校验和报告。当前尚未实现：跨文件调用关系检索、独立复核、人工审批和 PR 集成。`prepared` / `context_ready` 只表示材料读取成功；`completed` 也不表示批准合并。
 
 ## 阅读顺序
 
@@ -31,7 +31,7 @@
 
 需要 Git、Python 3.10 或更高版本。前两步只有标准库，无需 pip 安装或模型密钥。
 
-本节前两步仍可只用标准库运行。当前全套有 26 项测试（原 17 项加候选校验 9 项）；未装 LangGraph 时，21 项非图测试执行、5 项图测试显示 skipped，这不代表图测试通过。执行图测试请使用下方的项目虚拟环境。
+本节前两步仍可只用标准库运行。当前全套有 36 项测试（原 26 项加单路集成 10 项）。缺少图或模型依赖时相关测试会 skipped，不代表测试通过；请使用已安装 requirements.txt 的项目虚拟环境执行全套。
 
 ```bash
 git clone https://gitee.com/FLAME-1207/langgraph-code-review.git
@@ -97,7 +97,7 @@ START → prepare_review ── 有变更 → collect_context → END
 - 有变更时输出与直接收集材料一致，`status=context_ready`，规则哈希等于 head_sha。
 - 将 `--head buggy` 改成 `--head base`，应返回 `no_changes`，不进入收集节点，coverage 为 not_collected。
 - 非法提交、缺少规则等失败抛给调用方，命令非零退出，不展示成评审通过。
-- 本节最初验证时有 17 项测试；当前安装依赖后全套有 26 项，应无 skipped。图测试通过真实 updates 事件检查节点顺序、部分更新和跳过路径。
+- 本节最初验证时有 17 项测试；当前安装依赖后全套有 36 项，应无 skipped。图测试通过真实 updates 事件检查节点顺序、部分更新和跳过路径。
 - 本步没有模拟审查答案，没有模型、检查点或持久记忆；只验证真实图的材料传递和调度。
 
 API 依据：[LangGraph Graph API](https://github.com/langchain-ai/docs/blob/main/src/oss/langgraph/graph-api.mdx)。
@@ -119,7 +119,7 @@ API 依据：[LangGraph Graph API](https://github.com/langchain-ai/docs/blob/mai
 
 ## 第 4 步第一部分：候选校验（离线）
 
-重点阅读 `code_review/findings.py`：先读 `validate_response`，再读 `candidate_errors`。所有函数末尾有中文说明。校验器目前独立运行，`--graph` 仍然只有两个材料收集节点。
+重点阅读 `code_review/findings.py`：先读 `validate_response`，再读 `candidate_errors`。所有函数末尾有中文说明。`--graph` 仍然只有两个材料收集节点，完整审查使用下面的 `--review`。
 
 复用已有虚拟环境和样例，无需安装新依赖：
 
@@ -132,4 +132,51 @@ git pull
 
 预期 9 项新测试通过，演示依次输出 `validated`、`validated`、`incomplete`、`invalid_output`。演示输入是人工响应，不是模型结果。有效候选仍带 `verification_status: unverified`。
 
-`raw_response` 保存原文，`candidate_findings` 保存已解析的原始候选，`findings` 保存通过定位校验的子集，`validation_errors` 记录被拒原因。输出错误不能变成“无问题”，部分通过不能变成完整成功。尚未检查推理真实性，也未生成评审报告。
+`raw_response` 保存原文，`candidate_findings` 保存已解析的原始候选，`findings` 保存通过定位校验的子集，`validation_errors` 记录被拒原因。输出错误不能变成“无问题”，部分通过不能变成完整成功。尚未检查推理真实性。
+
+## 第 4 步第二部分：真实单路审查
+
+```text
+START → prepare_review → collect_context → review_change → validate_findings → write_report → END
+          └─ 无差异 ───────────────────────────────────────────────────────→ write_report
+                                            模型请求失败 ────────────────→ write_report
+```
+
+阅读顺序：先看 `code_review/review_graph.py` 的 review/validate 和连边，再读 `prompts.py`、`model.py`、`reports.py`。模型客户端和报告目录由构图函数捕获，不进入 State；每个函数末尾保留中文说明。
+
+先更新依赖并完成离线测试，所有测试均不会访问真实模型：
+
+```bash
+cd /home/py/langgraph-code-review
+git pull
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+预期 36 项通过且无 skipped。新增 10 项测试通过 httpx.MockTransport 模拟 HTTP，覆盖正常/零候选、非法输出、截断、HTTP 500 不重试、空差异不请求、提示词预算、规则版本、报告不可覆盖及 CLI 退出码。
+
+离线通过后，先只运行一次 `base→buggy` 的真实审查：
+
+```bash
+read -rsp "DeepSeek API Key: " DEEPSEEK_API_KEY
+echo
+export DEEPSEEK_API_KEY
+.venv/bin/python -m code_review --repo data/demo_repo --base base --head buggy --intent "检查边界判断的修改" --review
+```
+
+复用此前 DeepSeek 服务，默认 `deepseek-flash`，可通过 DEEPSEEK_MODEL 指定模型；关闭思考与自动重试，max_tokens=2500。只有 --review 会请求模型，单轮最多一次请求，无自动修复循环。60 秒为客户端超时配置，不承诺精确的整轮截止时间。
+
+JSON 模式及请求字段依据 [DeepSeek JSON Output](https://api-docs.deepseek.com/guides/json_mode/) 和 [Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/)。JSON 模式仍可能返回空白，需由程序判为失败；长度截断也不能算完成。源码与规则只作为输入数据，不执行仓库代码。
+
+完整提示词（含意图、前后源码、head 行号、规则和协议）最多 48 KiB，超限在请求前失败；这是字节预算，不是精确 token 计数。返回实际 usage，缺失时为 null，不预估或捏造费用。
+
+终端展示摘要及 `report_paths`，本地 `reports/<独立运行ID>/` 保存：
+
+- `review.json`：固定版本证据、完整提示词、原始响应、候选、错误、用量和未运行检查等记录，不包含密钥。
+- `review.md`：可读结果与限制。所有候选仍 unverified，没有独立复核，也没有实际编译/测试结果。
+
+状态：completed 为模型正常终止且程序校验通过；incomplete 为部分候选不合格；failed 为请求/输出失败；no_changes 不调用模型。退出码分别为 0（completed/no_changes）、3（failed/incomplete）、2（输入/依赖/本地读写错误）。model_attempts 记录调用尝试数，不证明远端接受或计费成功。
+
+请求失败、截断或输出无效会保存已有证据，不自动重试。仓库/上下文读取失败发生在模型前，CLI 非零退出；此时运行目录可能为空。若写入报告失败，先检查终端打印的运行目录，勿直接重复付费调用。
+
+首次请回传摘要，随后人工核对问题证据；先不同时运行 fixed/clean。已完成一次模型调用不等于阶段一验收完成，仍需修复/干净对照与真实质量核对。
