@@ -6,29 +6,32 @@
 
 **项目目标、阶段总览、验收清单与当前下一步：见 [项目路线图](docs/ROADMAP.md)。** 阶段进度统一维护在那里。
 
-## 当前进度：阶段一第 2 步，收集固定版本上下文
+## 当前进度：阶段一第 3 步，最小 LangGraph 图
 
-第 1 步已通过用户服务器验证；第 2 步已实现并通过本地 12 项测试，服务器验证待反馈。
+前两步的 12 项测试已通过用户服务器验证（0.839 秒）。第 3 步已实现并通过本地累计 17 项测试及图 CLI，服务器图运行待反馈。
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
 新增 `--with-context`：在上述输入上补充变更文件的 base/head 全文，以及 head 提交中的根目录 REVIEW.md。默认不加此参数时保持第 1 步输出。
 
-当前尚未实现：跨文件调用关系检索、模型调用、LangGraph 图、独立复核、评审报告、人工审批和 PR 集成。`prepared` / `context_ready` 只表示材料读取成功，不表示评审通过。
+新增 `--graph`：由真实 LangGraph 图调度已有的输入准备与上下文收集。当前尚未实现：跨文件调用关系检索、模型调用、独立复核、评审报告、人工审批和 PR 集成。`prepared` / `context_ready` 只表示材料读取成功，不表示评审通过。
 
 ## 阅读顺序
 
 1. `code_review/git_input.py`：先读 `prepare_review`，关注版本解析、差异读取、返回字段，再读 `resolve_commit` 和 `run_git`。
 2. `code_review/context.py`：先读 `collect_context`，再读 `read_committed_text`；重点理解固定哈希、blob 和 head 规则。
-3. `code_review/__main__.py`：看参数如何控制两步普通函数的顺序调用。当前还没有 LangGraph 调度。
-4. `demo_fixture.py`：看三个受控变更及其版本标签。
-5. `tests/`：看工作区隔离、修复、干净变更、规则版本和失败输入如何验证。
+3. `code_review/graph.py`：先读 `build_graph`，再读 `prepare_node`、`route_after_prepare`、`context_node`；理解条件路由及返回部分更新。
+4. `code_review/__main__.py`：比较 `--with-context` 直接调用与 `--graph` 图调度。
+5. `demo_fixture.py`：看三个受控变更及其版本标签。
+6. `tests/`：看工作区隔离、规则版本、失败输入及图路由如何验证。
 
 `ReviewInput` 是输入材料的类型说明，还不是完整图 State；TypedDict 不自动做运行时校验。
 
 ## Ubuntu 运行
 
-需要 Git、Python 3.10 或更高版本。本步只有标准库，无需 pip 安装或模型密钥。
+需要 Git、Python 3.10 或更高版本。前两步只有标准库，无需 pip 安装或模型密钥。
+
+本节前两步仍可只用标准库运行。未装 LangGraph 时，12 项基础测试执行、5 项图测试显示 skipped；这不代表图测试通过。执行第 3 步请使用下方的项目虚拟环境。
 
 ```bash
 git clone https://gitee.com/FLAME-1207/langgraph-code-review.git
@@ -68,6 +71,36 @@ python3 -m code_review --repo data/demo_repo --base base --head buggy --intent "
 上下文目前支持 C++ 后缀 `.cpp/.cc/.cxx/.h/.hpp/.hxx` 和根目录 REVIEW.md。head 必须有该规则文件；缺失时明确失败，不自动回退到 base。其他变更文件、二进制、链接/子模块或大小超限均明确失败，不静默跳过。单个文件读取前检查不超过 96 KiB，源码与规则总计不超过 512 KiB；这不是模型 token 预算，模型接入时另行控制。源码和规则作为数据读取，绝不执行仓库代码。
 
 Windows 可用 Python 可执行文件替换命令中的 `python3`，在项目根目录执行。
+
+## 第 3 步：项目虚拟环境与图运行
+
+本项目使用自己的 `.venv`，不改之前学习项目的环境。LangGraph 直接依赖固定为此前课程使用的 1.2.19；requirements.txt 尚不是包含全部传递依赖的完整锁文件。
+
+```bash
+cd /home/py/langgraph-code-review
+git pull
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python -m code_review --repo data/demo_repo --base base --head buggy --intent "检查边界判断的修改" --graph
+```
+
+`.venv` 首次创建即可，之后复用。若系统提示 venv/ensurepip 缺失，Ubuntu 可安装 `python3-venv` 后重试。此步需要联网安装依赖，但不需要模型密钥，也不调用模型。
+
+图结构：
+
+```text
+START → prepare_review ── 有变更 → collect_context → END
+                      └─ 无差异 ─────────────────→ END
+```
+
+- 有变更时输出与直接收集材料一致，`status=context_ready`，规则哈希等于 head_sha。
+- 将 `--head buggy` 改成 `--head base`，应返回 `no_changes`，不进入收集节点，coverage 为 not_collected。
+- 非法提交、缺少规则等失败抛给调用方，命令非零退出，不展示成评审通过。
+- 安装依赖后预期 17 项测试通过、无 skipped。图测试通过真实 updates 事件检查节点顺序、部分更新和跳过路径。
+- 本步没有模拟审查答案，没有模型、检查点或持久记忆；只验证真实图的材料传递和调度。
+
+API 依据：[LangGraph Graph API](https://github.com/langchain-ai/docs/blob/main/src/oss/langgraph/graph-api.mdx)。
 
 ## 样例说明与范围
 
