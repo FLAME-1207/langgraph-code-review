@@ -11,7 +11,7 @@ from .context import collect_context
 
 def main() -> int:
     """解析参数，按模式收集材料或执行模型审查，输出摘要和准确退出码。"""
-    parser = argparse.ArgumentParser(description="固定版本代码评审；仅 --review 会调用真实模型")
+    parser = argparse.ArgumentParser(description="固定版本评审；--review/--review-tools 会调用真实模型")
     parser.add_argument("--repo", required=True)
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", required=True)
@@ -20,10 +20,11 @@ def main() -> int:
     mode.add_argument("--with-context", action="store_true", help="直接调用函数补充源码和规则")
     mode.add_argument("--graph", action="store_true", help="由 LangGraph 调度输入准备和上下文收集")
     mode.add_argument("--review", action="store_true", help="真实模型单路审查，保存报告；最多一次模型请求")
-    parser.add_argument("--reports-dir", default="reports", help="--review 的本地运行记录根目录")
+    mode.add_argument("--review-tools", action="store_true", help="按需仓库查阅，最多4次模型/6次工具调用")
+    parser.add_argument("--reports-dir", default="reports", help="模型审查模式的本地运行记录根目录")
     args = parser.parse_args()
     try:
-        if args.review:
+        if args.review or args.review_tools:
             try:
                 from .model import DeepSeekReviewer
                 from .reports import create_report_dir
@@ -36,12 +37,14 @@ def main() -> int:
             client = DeepSeekReviewer(key, os.environ.get("DEEPSEEK_MODEL", "deepseek-flash"))
             directory = create_report_dir(args.reports_dir)
             print(f"运行记录目录：{directory}", file=sys.stderr, flush=True)
-            snapshot = build_review_graph(client, directory).invoke({
+            graph = build_review_graph(client, directory, with_tools=True) if args.review_tools else build_review_graph(client, directory)
+            snapshot = graph.invoke({
                 "repo": args.repo, "base": args.base, "head": args.head, "intent": args.intent,
             })
             print(json.dumps({name: snapshot.get(name) for name in (
                 "review_id", "status", "validation_status", "finish_reason", "requested_model", "model",
                 "usage", "model_attempts", "model_elapsed_seconds", "findings", "validation_errors", "errors", "report_paths",
+                "tool_attempts", "context_gaps", "coverage",
             )}, ensure_ascii=False, indent=2))
             return 0 if snapshot["status"] in {"completed", "no_changes"} else 3
         elif args.graph:

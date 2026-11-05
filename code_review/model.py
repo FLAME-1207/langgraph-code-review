@@ -28,21 +28,25 @@ class DeepSeekReviewer:
         return self._model_name
     # model_name：提供模型标识供运行记录使用。
 
-    def complete(self, messages: list[dict[str, str]]) -> dict:
+    def complete(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
         """执行一次请求并提取响应正文、结束原因、模型与实际用量。"""
         started = perf_counter()
         try:
-            response = self._model.invoke(messages)
+            runnable = self._model.bind_tools(tools) if tools else self._model
+            response = runnable.invoke(messages)
         except Exception as exc:
             code = getattr(exc, "status_code", None)
             raise ModelCallError(f"模型请求失败：{type(exc).__name__}，HTTP={code}；未自动重试。") from None
         if not isinstance(response.content, str):
             raise ModelCallError("模型返回了非文本正文，无法进行候选校验。")
-        return {
+        result = {
             "raw_response": response.content,
             "finish_reason": response.response_metadata.get("finish_reason"),
             "model": response.response_metadata.get("model_name", self._model_name),
             "requested_model": self._model_name, "usage": response.usage_metadata,
             "model_elapsed_seconds": round(perf_counter() - started, 3),
         }
+        if tools:
+            result.update(tool_calls=response.tool_calls, invalid_tool_calls=response.invalid_tool_calls)
+        return result
     # complete：只请求一次模型，返回原始正文及用量；服务错误使用不泄露凭据的说明。

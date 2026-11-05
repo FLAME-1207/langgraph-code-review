@@ -8,15 +8,15 @@
 
 **主体架构与原文七层对应、已接受的检索/复核约定：见 [架构说明](docs/ARCHITECTURE.md)。**
 
-## 当前进度：阶段二第 1 步，只读仓库查询工具
+## 当前进度：阶段二第 2 步，带预算的单路工具循环
 
-单路三个真实样例均符合预期，共3请求、3345token，见 [单路基线](docs/BASELINE.md)。现新增固定版本的 search_code/read_code 基础工具及8项测试；尚未绑定给模型，尚无工具循环、并行或独立复核。服务器原36项回归及新增查询测试结果待补录。
+单路三个真实样例均符合预期，见 [单路基线](docs/BASELINE.md)。固定版本仓库工具8项测试已通过服务器（0.899秒）。现已接入 --review-tools 的单路工具循环，新增10项离线模拟HTTP测试，尚未真实调用工具模型；并行和独立复核待实现。
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
 新增 `--with-context`：在上述输入上补充变更文件的 base/head 全文，以及 head 提交中的根目录 REVIEW.md。默认不加此参数时保持第 1 步输出。
 
-`--graph` 仍只收集材料；`--review` 保持单次模型审查、校验和报告。尚未接入模型按需跨文件查阅、独立复核、人工审批和 PR 集成。`prepared` / `context_ready` 只表示材料读取成功；`completed` 也不表示批准合并。
+`--graph` 只收集材料；`--review` 保持单次模型审查；`--review-tools` 显式启用按需查阅循环。独立复核、人工审批和 PR 集成未实现。`prepared` / `context_ready` 只表示材料读取成功；`completed` 也不表示批准合并。
 
 ## 阅读顺序
 
@@ -33,7 +33,7 @@
 
 需要 Git、Python 3.10 或更高版本。前两步只有标准库，无需 pip 安装或模型密钥。
 
-本节前两步仍可只用标准库运行。当前全套有44项测试（原36项加查询8项）。缺少图或模型依赖时相关测试会 skipped，不代表测试通过；请使用已安装 requirements.txt 的项目虚拟环境执行全套。
+本节前两步仍可只用标准库运行。当前全套有54项测试（原44项加工具循环10项）。缺少图或模型依赖时相关测试会 skipped，不代表测试通过；请使用已安装 requirements.txt 的项目虚拟环境执行全套。
 
 ```bash
 git clone https://gitee.com/FLAME-1207/langgraph-code-review.git
@@ -99,7 +99,7 @@ START → prepare_review ── 有变更 → collect_context → END
 - 有变更时输出与直接收集材料一致，`status=context_ready`，规则哈希等于 head_sha。
 - 将 `--head buggy` 改成 `--head base`，应返回 `no_changes`，不进入收集节点，coverage 为 not_collected。
 - 非法提交、缺少规则等失败抛给调用方，命令非零退出，不展示成评审通过。
-- 本节最初验证时有17项测试；当前安装依赖后全套有44项，应无 skipped。图测试通过真实 updates 事件检查节点顺序、部分更新和跳过路径。
+- 本节最初验证时有17项测试；当前安装依赖后全套有54项，应无 skipped。图测试通过真实 updates 事件检查节点顺序、部分更新和跳过路径。
 - 本步没有模拟审查答案，没有模型、检查点或持久记忆；只验证真实图的材料传递和调度。
 
 API 依据：[LangGraph Graph API](https://github.com/langchain-ai/docs/blob/main/src/oss/langgraph/graph-api.mdx)。
@@ -155,7 +155,7 @@ git pull
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-本节交付时有36项测试；当前全套44项，应无 skipped。单路10项集成测试通过 httpx.MockTransport 模拟 HTTP，覆盖正常/零候选、非法输出、截断、HTTP 500 不重试、空差异不请求、提示词预算、规则版本、报告不可覆盖及 CLI 退出码。
+本节交付时有36项测试；当前全套54项，应无 skipped。单路10项集成测试通过 httpx.MockTransport 模拟 HTTP，覆盖正常/零候选、非法输出、截断、HTTP 500 不重试、空差异不请求、提示词预算、规则版本、报告不可覆盖及 CLI 退出码。
 
 离线通过后，先只运行一次 `base→buggy` 的真实审查：
 
@@ -166,7 +166,7 @@ export DEEPSEEK_API_KEY
 .venv/bin/python -m code_review --repo data/demo_repo --base base --head buggy --intent "检查边界判断的修改" --review
 ```
 
-复用此前 DeepSeek 服务，默认 `deepseek-flash`，可通过 DEEPSEEK_MODEL 指定模型；关闭思考与自动重试，max_tokens=2500。只有 --review 会请求模型，单轮最多一次请求，无自动修复循环。60 秒为客户端超时配置，不承诺精确的整轮截止时间。
+复用此前 DeepSeek 服务，默认 `deepseek-flash`，可通过 DEEPSEEK_MODEL 指定模型；关闭思考与自动重试，max_tokens=2500。--review 最多一次请求；新 --review-tools 的独立预算见后文。60 秒为每次客户端超时配置，不承诺精确的整轮截止时间。
 
 JSON 模式及请求字段依据 [DeepSeek JSON Output](https://api-docs.deepseek.com/guides/json_mode/) 和 [Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/)。JSON 模式仍可能返回空白，需由程序判为失败；长度截断也不能算完成。源码与规则只作为输入数据，不执行仓库代码。
 
@@ -199,4 +199,47 @@ git pull
 - read_code 读取明确文件和行号，最多120行；结果附版本、完整提交哈希、实际行号和总行数。
 - 每个工具结果最多16 KiB，超限明确报错，不用行数限制替代字节预算。
 - 当前只支持C++文件及根 REVIEW.md；普通搜索命中不表示已确认语义调用关系。
-- 工具尚未绑定模型，也不改变现有 --review 请求次数。下一步把查阅工具接入有共享预算的模型循环，再接并行发现和独立复核。
+- 工具现已可通过新 --review-tools 模式调用，不改变现有 --review 的单次请求行为；真实工具模型尚未验证。
+
+## 阶段二第 2 步：工具循环（先离线验证）
+
+对应原文 AI review 的仓库上下文能力，不是独立复核层。目前只有一个审查者，可以主动搜索/展开，再给候选：
+
+```text
+collect_context → review_change ── 工具请求 → repository_tools ─┐
+                      ↑                                     │
+                      └─────────────────────────────────────┘
+                      └─ 最终答复 → validate_findings → write_report
+```
+
+工具协议参照 [DeepSeek Tool Calls](https://api-docs.deepseek.com/guides/tool_calls/)；应用执行工具并按 tool_call_id 回传。`model.py` 使用 bind_tools，工具名/参数经白名单分发，不执行任意shell。
+
+阅读：`review_graph.py` 的 review 和条件边 → `tool_loop.py` 的 execute_calls/check_request_budget → `model.py` 的 complete。函数末尾有中文说明。
+
+复用现有环境，先只进行离线验证：
+
+```bash
+cd /home/py/langgraph-code-review
+git pull
+.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python demo_fixture.py --cross-file
+```
+
+预期54项测试通过，无 skipped；创建新的 data/cross_file_repo，包含 context-base/context-head。调用方 caller.cpp 在这两个版本间不变，仅 read_value.cpp 发生边界变更。脚本不覆盖已有目录，也不改原 data/demo_repo；首次创建即可。
+
+新增10项测试用模拟HTTP驱动真实适配器、图与Git，覆盖搜索→读取→最终候选、工具ID配对、用量累加、无工具直接结束、模型/工具预算、错误或截断、历史预算、非法参数、空差异及CLI入口。这不证明真实模型会自主选择正确工具。
+
+工具模式参数（后续真实验证时使用，目前先回传离线结果）：
+
+```bash
+.venv/bin/python -m code_review --repo data/cross_file_repo --base context-base --head context-head --intent "检查边界变更对调用方的影响，必要时查阅相关代码" --review-tools
+```
+
+- 需要终端中已有的 DEEPSEEK_API_KEY；不要把此命令当成离线演示。最多4次模型调用、6次工具尝试，无自动重试。
+- 每次模型请求前把历史和工具schema一起检查，最多48 KiB；模型预算耗尽停止，不强迫生成零问题。工具批次超过剩余预算则整批不执行。
+- `usage` 汇总每轮标准token字段，任一轮缺失或请求失败时为null，逐轮原始统计在 model_history。耗时汇总只包含成功返回的模型调用；请求失败后汇总耗时为null。
+- `tool_trace` 保存每次工具名、参数和原始结果，conversation 保存原ID配对的历史，model_history 保留各轮正文/调用/用量，tool_schemas 保留实际工具定义。模型客户端和密钥不进State。
+- coverage=changed_files_and_retrieved_context 表示使用过查阅工具，不等于完整调用图或查遍全仓库；未使用工具则保持 changed_files_only。
+- 本版保守处理：任一工具失败或搜索截断都记录 context_gaps，最终JSON合格也标 incomplete；暂不自动把后续查阅认定为缺口已消除。仍可保留有效候选供人工查看。
+- 最终候选主位置仍须是变更文件，额外调用方证据保存在工具轨迹及候选说明中；尚无单独辅助证据字段或独立语义复核。
+- 当前跨文件样例用于协议和查询验证，边界缺陷单看变更文件也能发现，不能用它证明跨文件检出率提升；更强依赖调用方的回归与约束反例后续增补。

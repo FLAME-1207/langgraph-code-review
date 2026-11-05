@@ -29,6 +29,7 @@ def write_reports(state: dict, directory: Path) -> dict[str, str]:
         f"规则版本：{(state.get('review_rules') or {}).get('commit_sha', '未收集')}",
         f"覆盖：{state['coverage']}", f"校验：{state['validation_status']}",
         f"模型用量：{json.dumps(state.get('usage'), ensure_ascii=False)}", "",
+        f"模型尝试：{state.get('model_attempts', 0)}；工具执行：{state.get('tool_attempts', 0)}",
         "候选未经独立语义复核。completed 仅表示流程和程序校验完成，不表示批准合并。",
         "未执行编译、测试或漏洞复现；详细原始响应、证据快照与错误见 review.json。", "",
     ]
@@ -49,6 +50,7 @@ def write_reports(state: dict, directory: Path) -> dict[str, str]:
             lines.append("本轮失败或不完整，不能解释为未发现问题。")
     lines.extend(["", "## 处理错误", "", json.dumps({
         "errors": state["errors"], "validation_errors": state["validation_errors"],
+        "context_gaps": state.get("context_gaps", []),
     }, ensure_ascii=False, indent=2)])
     with (directory / "review.md").open("x", encoding="utf-8") as stream:
         stream.write("\n".join(lines) + "\n")
