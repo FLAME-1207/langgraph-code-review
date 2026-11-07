@@ -4,5 +4,9 @@ const char* load_label(bool custom);
 
 std::size_t label_length(bool custom)
 {
-    return std::strlen(load_label(custom));
-} // label_length：读取标签并计算长度。
+    const char* label = load_label(custom);
+    if (label == nullptr) {
+        return 0;
+    }
+    return std::strlen(label);
+} // label_length：读取标签，缺省时返回零，否则计算长度。
