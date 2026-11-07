@@ -11,7 +11,6 @@ from unittest.mock import patch
 from code_review.prompts import MAX_PROMPT_BYTES
 from code_review.__main__ import main
 from code_review.reports import create_report_dir
-from contract_fixture import CHANGE_INTENT, create_contract_demo
 from demo_fixture import create_cross_file_demo
 
 try:
@@ -62,7 +61,7 @@ class ToolLoopTests(unittest.TestCase):
         directory = create_report_dir(self._root / "reports")
         return build_review_graph(self._client, directory, with_tools=True).invoke({
             "repo": str(self._repo), "base": "context-base", "head": "context-head",
-            "intent": "检查边界变更及调用方", **updates,
+            "intent": "调整 read_value 的边界判断条件", **updates,
         })
     # _run：在唯一报告目录中运行有预算的工具图。
 
@@ -83,12 +82,13 @@ class ToolLoopTests(unittest.TestCase):
         self.assertEqual(result["model_attempts"], 3)
         self.assertEqual(result["tool_attempts"], 2)
         self.assertEqual(result["usage"]["total_tokens"], 750)
-        self.assertEqual(result["prompt_version"], "repository-review-v3")
+        self.assertEqual(result["prompt_version"], "repository-review-v4")
         system_message, user_message = self._requests[0]["messages"]
         self.assertEqual(system_message["role"], "system")
-        self.assertIn("包括零候选", system_message["content"])
-        self.assertIn("返回值的可空性", system_message["content"])
-        self.assertEqual(json.loads(user_message["content"])["intent"], "检查边界变更及调用方")
+        self.assertIn("比较 base 和 head 的实际行为", system_message["content"])
+        self.assertIn("沿真实调用点检查", system_message["content"])
+        self.assertIn("准备返回零候选时，重新检查", system_message["content"])
+        self.assertEqual(json.loads(user_message["content"])["intent"], "调整 read_value 的边界判断条件")
         search = result["tool_trace"][0]["result"]
         self.assertTrue(any(hit["path"] == "caller.cpp" for hit in search["hits"]))
         self.assertEqual(result["tool_trace"][1]["result"]["commit_sha"], result["head_sha"])
@@ -110,51 +110,6 @@ class ToolLoopTests(unittest.TestCase):
         self.assertEqual(result["coverage"], "changed_files_only")
         self.assertNotIn("tool_choice", self._requests[0])
     # test_model_can_finish_without_tools：验证工具可按需调用而非强制搜索和展开。
-
-    def test_added_null_return_requires_first_head_search(self) -> None:
-        """成对样例均须首轮搜索，搜完可使用片段直接完成审查。"""
-        repo = self._root / "contract"
-        create_contract_demo(repo)
-        for group in ("plain", "guarded"):
-            with self.subTest(group=group):
-                self._requests.clear()
-                self._responses = [
-                    ({"content": "", "tool_calls": [tool_call("search_code", {"query": "load_label"})]}, "tool_calls"),
-                    ({"content": '{"findings":[]}'}, "stop"),
-                ]
-                result = self._run(repo=str(repo), base=f"{group}-base", head=f"{group}-head", intent=CHANGE_INTENT)
-                self.assertEqual(result["status"], "completed")
-                self.assertEqual(result["tool_attempts"], 1)
-                self.assertEqual(self._requests[0]["tool_choice"], {
-                    "type": "function", "function": {"name": "search_code"},
-                })
-                self.assertNotIn("tool_choice", self._requests[1])
-                self.assertEqual(result["model_history"][0]["tool_choice"], "search_code")
-                snippets = json.loads(self._requests[1]["messages"][-1]["content"])
-                self.assertEqual(snippets["commit_sha"], result["head_sha"])
-                caller = [line["text"] for hit in snippets["hits"] if hit["path"] == "caller.cpp" for line in hit["lines"]]
-                self.assertEqual(any("if (label == nullptr)" in line for line in caller), group == "guarded")
-                self.assertTrue(any("std::strlen(" in line for line in caller))
-    # test_added_null_return_requires_first_head_search：验证两组都执行首轮 head 搜索并把调用点交给后续请求。
-
-    def test_missing_required_head_search_is_incomplete(self) -> None:
-        """直接返回零候选或只请求搜索 base 都无法完成本轮。"""
-        repo = self._root / "contract"
-        create_contract_demo(repo)
-        responses = [
-            ({"content": '{"findings":[]}'}, "stop"),
-            ({"content": "", "tool_calls": [tool_call("search_code", {"query": "load_label", "version": "base"})]}, "tool_calls"),
-        ]
-        for response in responses:
-            with self.subTest(finish_reason=response[1]):
-                self._responses = [response]
-                result = self._run(repo=str(repo), base="guarded-base", head="guarded-head", intent=CHANGE_INTENT)
-                self.assertEqual(result["status"], "incomplete")
-                self.assertEqual(result["model_attempts"], 1)
-                self.assertEqual(result["tool_attempts"], 0)
-                self.assertEqual(result["validation_status"], "not_run")
-                self.assertTrue(result["context_gaps"])
-    # test_missing_required_head_search_is_incomplete：验证缺少必需搜索时保留上下文缺口并停止。
 
     def test_model_budget_stops_before_fifth_call(self) -> None:
         """模型一直要求查阅时，第四次请求后停止且不执行悬挂调用。"""

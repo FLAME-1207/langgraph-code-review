@@ -28,12 +28,11 @@ class DeepSeekReviewer:
         return self._model_name
     # model_name：提供模型标识供运行记录使用。
 
-    def complete(self, messages: list[dict], tools: list[dict] | None = None,
-                 *, tool_choice: str | None = None) -> dict:
+    def complete(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
         """执行一次请求并提取响应正文、结束原因、模型与实际用量。"""
         started = perf_counter()
         try:
-            runnable = self._model.bind_tools(tools, tool_choice=tool_choice) if tools else self._model
+            runnable = self._model.bind_tools(tools) if tools else self._model
             response = runnable.invoke(messages)
         except Exception as exc:
             code = getattr(exc, "status_code", None)

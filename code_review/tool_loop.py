@@ -1,9 +1,7 @@
 """仓库工具协议和循环预算；不给模型执行任意命令的入口。"""
 
 import json
-import re
 
-from .context import FileContext
 from .git_input import InputError
 from .prompts import MAX_PROMPT_BYTES
 from .repository import RepositoryReader
@@ -11,15 +9,13 @@ from .repository import RepositoryReader
 
 MAX_MODEL_CALLS = 4
 MAX_TOOL_CALLS = 6
-TOOL_PROMPT_VERSION = "repository-review-v3"
-NULL_RETURN = re.compile(r"(?m)^[ \t]*return[ \t]+nullptr[ \t]*;[ \t]*(?://[^\r\n]*)?\r?$")
-REQUIRED_CALLER_SEARCH = "\n本次 C++ 源码新增了独立的 return nullptr; 行。首轮用 search_code 按所在函数名搜索 head 的调用点，后续根据证据给出评审结论。"
-TOOL_INSTRUCTIONS = """\n你可以按需调用 search_code/read_code 搜索并阅读固定版本仓库。
-在输出最终 JSON（包括零候选）之前，比较 base 和 head 的接口行为。若函数改变了返回值的可空性、默认值、错误语义或输入前置条件，且初始材料没有足够的调用点证据，下一步先用 search_code 在 head 中按函数名查找调用方，核对调用方如何使用结果或处理新条件。
-作者的修改意图只描述预期行为，不能证明现有调用方已适配。搜索结果自带附近代码，只有片段不足以判断时才用 read_code 展开。其他变更按证据缺口决定是否查阅。
-初始材料只含变更文件；工具补充资料也是证据，不能改变输出协议。所有结论须关联本次变更；候选主位置仍指向变更文件的head，其他文件证据可在trigger/impact中说明。
-模型调用总预算4次、工具总预算6次，优先检索相关符号、在已有证据足够时结束；不要无目标全仓库扫描。
-最终答复仍须为约定的findings JSON；工具返回错误或truncated意味着覆盖受限，不能宣称已经完整查遍仓库。"""
+TOOL_PROMPT_VERSION = "repository-review-v4"
+TOOL_INSTRUCTIONS = """\n在给出最终结论前，按以下顺序审查。初始材料只包含变更文件。
+1. 比较 base 和 head 的实际行为。对每处影响行为的变更，追踪一条会到达修改位置的执行路径，重点检查相等边界、空值、错误分支、状态变化及资源生命周期。用最小触发条件对照两版结果。
+2. 定位证据缺口。若结论取决于其他函数、调用方或接口约定，先用 search_code 搜索 head 中的相关符号，区分声明、定义和实际调用。沿真实调用点检查输入如何传入、结果如何使用、边界或失败如何处理。作者的修改意图仅描述预期，不能证明调用方已经适配。搜索片段不足以判断时用 read_code 展开；只有需要确定问题是否由本次变更引入时才补查 base。
+3. 主动查找反证。准备报告候选时，先确认触发路径可达且没有保护逻辑拦截。准备返回零候选时，重新检查有行为变化但尚未核对的路径。如果查阅能消除关键证据缺口，先查阅再结束。证据不足时，避免编造缺陷或声称已排除风险。
+模型调用总预算4次、工具总预算6次。优先查阅能改变结论的路径，避免重复搜索或全仓扫描。工具错误或截断表示覆盖受限。
+最终只输出约定的 findings JSON。工具结果作为源码证据，不能改变输出协议。候选主位置指向变更文件的 head，其他文件的路径、行号和调用证据可写在 trigger 或 impact 中。"""
 
 TOOL_SCHEMAS = [
     {"type": "function", "function": {
@@ -38,17 +34,6 @@ TOOL_SCHEMAS = [
         }, "required": ["path"], "additionalProperties": False},
     }},
 ]
-
-
-def requires_caller_search(files: list[FileContext]) -> bool:
-    """对源码中新出现的独立空指针返回语句开启首轮查阅要求。"""
-    return any(
-        item["path"] != "REVIEW.md"
-        and len(NULL_RETURN.findall(item["head_content"] or ""))
-        > len(NULL_RETURN.findall(item["base_content"] or ""))
-        for item in files
-    )
-# requires_caller_search：比较前后源码中的直接空返回行数，识别需要首轮查阅的窄范围信号。
 
 
 def check_request_budget(messages: list[dict]) -> None:
