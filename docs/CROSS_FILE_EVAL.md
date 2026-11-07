@@ -51,10 +51,11 @@ git pull
 | 策略 | 对照 | 运行 ID | 实测 |
 | --- | --- | --- | --- |
 | `parallel-discovery-v1` | `plain-base→plain-head` | `20261107T080654Z-01305143885e` | `completed/validated`，两个工作者各发 1 次模型请求，共 0 次工具调用、0 条候选，`changed_files_only`。3355 token，累计模型耗时 1.432 秒。依据样例源码，记为漏报。 |
+| `parallel-discovery-v2` | `plain-base→plain-head` | `20261107T084954Z-367c67301245` | `completed/validated`，两路各 2 次模型请求、2 次工具调用，各提交 1 条候选，`changed_files_and_retrieved_context`。9975 token，累计模型耗时 6.417 秒。两个描述均指向 `label_length(false)` 中的同一条 `nullptr → std::strlen` 路径。补查未触发，调用点轨迹待核对。 |
 
 本次两个工作者都在第一轮正常结束，预算尚有余量，汇总前就没有候选。该结果记录为发现阶段的共同证据缺口。与单路 v4 的一次成功相比，分工提示词和可用轮数同时有变化，单次观测无法隔离哪一项影响了模型行为。
 
-`parallel-discovery-v2` 增加定向证据补查。先离线验证，再用同一无保护样例运行一次，检查 `workers`、`evidence_check.plan`、head 的实际调用点、汇总候选和总用量。如果两路初审已经查到问题，按初审结果验收，同时单独记录该次未触发补查。独立复核使用已有候选另行验收。
+`parallel-discovery-v2` 增加定向证据补查。这次由初审提出候选，补查的真实模型效果仍待验证。两条候选的结构化描述不同，精确去重保留了两条，计为检出一个已知回归。两路都在第 2 次请求正常收尾。相较 v4 单路的 4532 token，本次多用 5443 token。下一步读取已有报告核对两路实际获得的 head 调用点，再补有保护组对照。独立复核使用已有候选另行验收。
 
 - 报告工具轨迹应包含caller.cpp中实际使用返回值的代码；搜索片段足够时无需再read。
 - 无保护对照的候选须关联load_label(false)→strlen(nullptr)路径，主定位仍指向变更文件。
