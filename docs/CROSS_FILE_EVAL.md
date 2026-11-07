@@ -1,6 +1,6 @@
 # 跨文件调用约束验收
 
-截至 2026-11-07，成对样例的 5 项服务器离线检查全部通过，用时 0.404 秒。无保护组 v1 漏报，v2 通过该组验收。有保护组 v2 返回零候选，但跳过查阅，证据要求未满足。样例尚未编译执行。
+截至 2026-11-07，成对样例的 5 项服务器离线检查全部通过，用时 0.404 秒。无保护组 v2 通过该组验收。有保护组 v2 跳过查阅，v4 调用一次工具后返回零候选，待核对查阅内容。样例尚未编译执行。
 
 ## 为什么更换样例
 
@@ -37,12 +37,13 @@ git pull
 | `repository-review-v1` | `plain-base→plain-head` | `20261107T022515Z-315c3a2f5b1c` | `completed/validated/stop`，1 次模型请求、0 次工具调用、0 条候选，`changed_files_only`。1493 token，0.906 秒。依据样例源码，记为漏报。 |
 | `repository-review-v2` | `plain-base→plain-head` | `20261107T023602Z-674cbe5db61e` | `completed/validated/stop`，2 次模型请求、2 次工具调用、1 条候选，`changed_files_and_retrieved_context`。4849 token，3.505 秒。候选定位 `label.cpp:6`，指出 `caller.cpp:7` 将空指针传给 `std::strlen`。工具轨迹证实模型获得了调用点片段。 |
 | `repository-review-v2` | `guarded-base→guarded-head` | `20261107T024339Z-b9410b083cf2` | `completed/validated/stop`，1 次模型请求、0 次工具调用、0 条候选，`changed_files_only`。1572 token，0.895 秒。输出符合人工预期，缺少调用方证据，未通过该组验收。 |
+| `repository-review-v4` | `guarded-base→guarded-head` | `20261107T035318Z-56a2937042d4` | `completed/validated/stop`，2 次模型请求、1 次工具调用、0 条候选，`changed_files_and_retrieved_context`，无已记录的上下文缺口。4047 token，1.602 秒。待核对工具返回的调用方代码。 |
 
 `repository-review-v2` 用系统提示词要求在缺少调用点证据时先查阅。无保护组的实测比 v1 多用 3356 token，累计模型耗时增加 2.599 秒。两次 `search_code` 分别搜索 head 和 base 的 `load_label`，都返回 `caller.cpp:7` 的直接调用，head 哈希已核对。有保护组的 v2 实测仍然跳过了查阅。
 
 `repository-review-v3` 曾根据独立 `return nullptr;` 行数的增加强制首轮检索。该规则与样例特征绑定，用户要求撤回，未进行真实 API 验证。
 
-`repository-review-v4` 将检查要求放在通用工具提示词中。先比较可达路径的前后行为，再补足影响结论的证据，最后核对保护逻辑与零候选结论。两组样例和作者目的保持相同，每次评审最多 4 次模型请求、6 次工具调用。先对有保护组运行一次 v4，核对实际查阅，再根据结果安排同版本的无保护组对照。是否查阅以工具轨迹为准。
+`repository-review-v4` 将检查要求放在通用工具提示词中。先比较可达路径的前后行为，再补足影响结论的证据，最后核对保护逻辑与零候选结论。两组样例和作者目的保持相同，每次评审最多 4 次模型请求、6 次工具调用。先从有保护组的已有报告核对 head 片段，再根据结果安排同版本的无保护组对照。
 
 - 报告工具轨迹应包含caller.cpp中实际使用返回值的代码；搜索片段足够时无需再read。
 - 无保护对照的候选须关联load_label(false)→strlen(nullptr)路径，主定位仍指向变更文件。
