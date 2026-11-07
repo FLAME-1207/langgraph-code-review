@@ -52,13 +52,13 @@ git pull
 | --- | --- | --- | --- |
 | `parallel-discovery-v1` | `plain-base→plain-head` | `20261107T080654Z-01305143885e` | `completed/validated`，两个工作者各发 1 次模型请求，共 0 次工具调用、0 条候选，`changed_files_only`。3355 token，累计模型耗时 1.432 秒。依据样例源码，记为漏报。 |
 | `parallel-discovery-v2` | `plain-base→plain-head` | `20261107T084954Z-367c67301245` | `completed/validated`，两路各 2 次模型请求、2 次工具调用，各提交 1 条候选，`changed_files_and_retrieved_context`。9975 token，累计模型耗时 6.417 秒。两路均查到 head 的 `caller.cpp:7` 并报告同一条 `nullptr → std::strlen` 路径。该组通过，补查未触发。 |
-| `parallel-discovery-v2` | `guarded-base→guarded-head` | `20261107T085442Z-4579dc9c4993` | `completed/validated`，两路各 1 次模型请求，均未查阅。补查用 2 次模型请求、1 次工具调用，计划查询 `load_label`，最终零候选。全轮 5783 token，累计模型耗时 4.111 秒。待核对补查返回的 head 片段。 |
+| `parallel-discovery-v2` | `guarded-base→guarded-head` | `20261107T085442Z-4579dc9c4993` | `completed/validated`，两路各 1 次模型请求，均未查阅。补查用 2 次模型请求、1 次工具调用，计划查询 `load_label`，最终零候选。全轮 5783 token，累计模型耗时 4.111 秒。补查最终请求包含 head 的判空和提前返回，该组通过。 |
 
 本次两个工作者都在第一轮正常结束，预算尚有余量，汇总前就没有候选。该结果记录为发现阶段的共同证据缺口。与单路 v4 的一次成功相比，分工提示词和可用轮数同时有变化，单次观测无法隔离哪一项影响了模型行为。
 
 无保护组由初审提出候选。两路都在 head 和 base 搜索 `load_label`，均得到 `caller.cpp:7` 的直接调用，head 哈希已核对。四次工具调用对应两种查询。两条候选的结构化描述不同，精确去重保留了两条，计为检出一个已知回归。相较 v4 单路的 4532 token，本次多用 5443 token。
 
-有保护组的真实模型首次触发定向补查，计划选择了 `load_label` 并提出检查调用方如何处理空值。结果为零候选。下一步读取已有报告确认补查取得了判空和提前返回。此组可以验证补查后避免误报，补查能否挽回初审漏报仍需正例证据。独立复核使用已有候选另行验收。
+有保护组首次在真实模型运行中触发定向补查。已从最终请求的 `search_results` 核对 `search_code` 返回的哈希和 `caller.cpp:7–11`，包括判空、`return 0;` 和之后的 `std::strlen`。两组通过同版本成对验收。该次补查取得了保护证据并返回零候选，挽回真实漏报仍缺正例实测。无保护组的已有候选可用于后续独立复核验收。
 
 - 报告工具轨迹应包含caller.cpp中实际使用返回值的代码；搜索片段足够时无需再read。
 - 无保护对照的候选须关联load_label(false)→strlen(nullptr)路径，主定位仍指向变更文件。
