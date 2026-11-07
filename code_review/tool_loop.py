@@ -36,9 +36,9 @@ TOOL_SCHEMAS = [
 ]
 
 
-def check_request_budget(messages: list[dict]) -> None:
-    """把完整历史和工具定义一起检查，避免多轮调用绕过原始输入预算。"""
-    payload = {"messages": messages, "tools": TOOL_SCHEMAS}
+def check_request_budget(messages: list[dict], *, with_tools: bool = True) -> None:
+    """检查完整消息，调用绑定工具时计入工具定义。"""
+    payload = {"messages": messages, "tools": TOOL_SCHEMAS} if with_tools else messages
     if len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) > MAX_PROMPT_BYTES:
         raise InputError("含工具定义和历史的完整请求超过48 KiB。")
 # check_request_budget：在每次模型请求前检查完整输入，不静默裁剪工具消息。

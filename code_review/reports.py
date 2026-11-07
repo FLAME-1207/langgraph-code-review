@@ -38,6 +38,12 @@ def write_reports(state: dict, directory: Path) -> dict[str, str]:
         lines.append(f"- `{name}`　{worker['status']}，模型 {worker['model_attempts']} 次，工具 {worker['tool_attempts']} 次")
     if state.get("workers"):
         lines.append("")
+    if "evidence_check" in state:
+        check = state["evidence_check"]
+        lines.extend([
+            f"- 定向补查　{check['status']}，模型 {check['model_attempts']} 次，工具 {check['tool_attempts']} 次",
+            f"- 补查计划　{json.dumps(check['plan'], ensure_ascii=False)}", "",
+        ])
     for finding in state["findings"]:
         lines.extend([
             f"## {finding['id']} {finding['title']}", "",

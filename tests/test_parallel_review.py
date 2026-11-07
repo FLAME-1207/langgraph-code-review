@@ -10,10 +10,12 @@ import unittest
 from unittest.mock import Mock, patch
 
 from code_review.__main__ import main
+from code_review.git_input import InputError
 from code_review.reports import create_report_dir
 from contract_fixture import CHANGE_INTENT, create_contract_demo
 
 try:
+    from code_review.evidence_check import PLAN_PROMPT
     from code_review.model import ModelCallError
     from code_review.parallel import WORKER_FOCUS
     from code_review.review_graph import build_review_graph
@@ -85,7 +87,8 @@ class ParallelReviewTests(unittest.TestCase):
 
         result = self._run(complete)
         self.assertEqual(result["status"], "completed")
-        self.assertEqual(result["prompt_version"], "parallel-discovery-v1")
+        self.assertEqual(result["prompt_version"], "parallel-discovery-v2")
+        self.assertNotIn("evidence_check", result)
         self.assertEqual(result["coverage"], "changed_files_and_retrieved_context")
         self.assertEqual(result["model_attempts"], 4)
         self.assertEqual(result["tool_attempts"], 2)
@@ -120,6 +123,7 @@ class ParallelReviewTests(unittest.TestCase):
         self.assertEqual(len(result["findings"]), 1)
         self.assertEqual(result["model_attempts"], 2)
         self.assertIsNone(result["usage"])
+        self.assertNotIn("evidence_check", result)
     # test_one_failed_worker_keeps_other_worker_findings：验证部分失败不会抹掉有效候选或被标记为成功。
 
     def test_worker_budgets_cap_total_attempts(self) -> None:
@@ -139,7 +143,9 @@ class ParallelReviewTests(unittest.TestCase):
 
     def test_cli_parallel_mode_reports_worker_summaries(self) -> None:
         """命令行显式启用并行模式，输出两路摘要和报告路径。"""
-        client = Mock(model_name="offline", complete=Mock(return_value=response()))
+        plan = {"queries": [], "reason": "现有材料足以判断"}
+        planned = {**response(), "raw_response": json.dumps(plan)}
+        client = Mock(model_name="offline", complete=Mock(side_effect=[response(), response(), planned]))
         argv = ["code_review", "--repo", str(self._repo), "--base", "plain-base", "--head", "plain-head",
                 "--intent", CHANGE_INTENT, "--review-parallel", "--reports-dir", str(self._root / "cli-reports")]
         output = io.StringIO()
@@ -149,7 +155,11 @@ class ParallelReviewTests(unittest.TestCase):
             self.assertEqual(main(), 0)
         result = json.loads(output.getvalue())
         self.assertEqual(set(result["workers"]), set(WORKER_FOCUS))
-        self.assertEqual(result["model_attempts"], 2)
+        self.assertEqual(result["model_attempts"], 3)
+        self.assertEqual(result["evidence_check"]["plan"], plan)
+        self.assertEqual(result["evidence_check"]["model_attempts"], 1)
+        self.assertEqual(result["tool_attempts"], 0)
+        self.assertEqual(result["coverage"], "changed_files_only")
         self.assertTrue(Path(result["report_paths"]["markdown"]).exists())
     # test_cli_parallel_mode_reports_worker_summaries：验证新入口、退出码和轻量终端摘要。
 
@@ -162,3 +172,79 @@ class ParallelReviewTests(unittest.TestCase):
         self.assertEqual(result["model_attempts"], 0)
         complete.assert_not_called()
     # test_no_changes_skips_both_workers：验证父图在无差异时不会启动工作者。
+
+    def test_empty_workers_get_caller_evidence_on_both_samples(self) -> None:
+        """两路漏查时补查固定 head，再用调用点区分有无保护。"""
+        plan = {"queries": ["load_label"], "reason": "需要核对调用方如何处理返回值"}
+
+        def complete(messages, tools=None):
+            """先模拟两路空候选，补查阶段只依据收到的源码选择候选。"""
+            if tools:
+                return response()
+            if messages[0]["content"].startswith(PLAN_PROMPT):
+                return {**response(), "raw_response": json.dumps(plan)}
+            material = json.loads(messages[1]["content"])
+            search = material["search_results"][0]["result"]
+            self.assertEqual(search["commit_sha"], material["head_sha"])
+            caller = [line["text"] for hit in search["hits"] if hit["path"] == "caller.cpp" for line in hit["lines"]]
+            self.assertTrue(any("std::strlen(" in line for line in caller))
+            protected = any("if (label == nullptr)" in line for line in caller)
+            return response(findings=[] if protected else [CANDIDATE])
+        # complete：检查实际 Git 查询证据，再返回用于验证流程的人工候选。
+
+        for group, count in (("plain", 1), ("guarded", 0)):
+            with self.subTest(group=group):
+                result = self._run(complete, base=f"{group}-base", head=f"{group}-head")
+                self.assertEqual(result["status"], "completed")
+                self.assertEqual(result["model_attempts"], 4)
+                self.assertEqual(result["tool_attempts"], 1)
+                self.assertEqual(result["usage"]["total_tokens"], 100)
+                self.assertEqual(result["coverage"], "changed_files_and_retrieved_context")
+                self.assertEqual(len(result["findings"]), count)
+                self.assertTrue(all(worker["findings"] == [] for worker in result["workers"].values()))
+                if count:
+                    self.assertEqual(result["findings"][0]["sources"], [
+                        {"worker": "evidence_check", "finding_id": "F0001"},
+                    ])
+                    self.assertEqual(result["findings"][0]["verification_status"], "unverified")
+                saved = json.loads(Path(result["report_paths"]["json"]).read_text(encoding="utf-8"))
+                self.assertEqual(saved["evidence_check"]["plan"], plan)
+                self.assertEqual([entry["phase"] for entry in saved["evidence_check"]["model_history"]], ["plan", "review"])
+    # test_empty_workers_get_caller_evidence_on_both_samples：覆盖条件路由、查询、候选汇总和报告留痕。
+
+    def test_invalid_evidence_plan_stops_without_search(self) -> None:
+        """超量、重复、非标识符查询或缺理由时整批拒绝。"""
+        for queries, reason in ((["a", "b", "c", "d"], "太多"), (["a", "a"], "重复"), (["a();"], "表达式"), ([], "")):
+            with self.subTest(queries=queries, reason=reason):
+                planned = {**response(), "raw_response": json.dumps({"queries": queries, "reason": reason})}
+                complete = Mock(side_effect=[response(), response(), planned])
+                result = self._run(complete)
+                self.assertEqual(result["status"], "incomplete")
+                self.assertEqual(result["model_attempts"], 3)
+                self.assertEqual(result["tool_attempts"], 0)
+                self.assertIsNone(result["evidence_check"]["plan"])
+                self.assertTrue(result["errors"][0].startswith("evidence_check："))
+    # test_invalid_evidence_plan_stops_without_search：非法计划会留下错误记录，避免额外工具和模型调用。
+
+    def test_evidence_search_failure_keeps_gap_without_final_request(self) -> None:
+        """所有查询失败时保留错误轨迹，停止最终判断。"""
+        planned = {**response(), "raw_response": json.dumps({"queries": ["load_label"], "reason": "核对调用"})}
+        complete = Mock(side_effect=[response(), response(), planned])
+        with patch("code_review.repository.RepositoryReader.search_code", side_effect=InputError("模拟 Git 读取失败")):
+            result = self._run(complete)
+        self.assertEqual(result["status"], "incomplete")
+        self.assertEqual(result["model_attempts"], 3)
+        self.assertEqual(result["tool_attempts"], 1)
+        self.assertEqual(result["coverage"], "changed_files_only")
+        self.assertEqual(result["evidence_check"]["tool_trace"][0]["result"], {"error": "模拟 Git 读取失败"})
+        self.assertTrue(result["context_gaps"])
+    # test_evidence_search_failure_keeps_gap_without_final_request：确认失败的查询不会伪装成新增源码证据。
+
+    def test_existing_candidate_bypasses_evidence_check(self) -> None:
+        """即使未查阅，两路已产生候选时直接汇总。"""
+        result = self._run(lambda messages, tools: response(findings=[CANDIDATE]))
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["model_attempts"], 2)
+        self.assertEqual(len(result["findings"]), 1)
+        self.assertNotIn("evidence_check", result)
+    # test_existing_candidate_bypasses_evidence_check：仅对双路零候选启用补查。

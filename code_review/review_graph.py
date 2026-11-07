@@ -8,7 +8,8 @@ from typing import Annotated, Any
 
 from langgraph.graph import END, START, StateGraph
 
-from .findings import validate_response
+from .evidence_check import route_after_discovery, run_evidence_check
+from .findings import validate_model_result
 from .git_input import InputError
 from .graph import ReviewRequest, ReviewState, context_node, prepare_node
 from .model import ModelCallError
@@ -50,6 +51,7 @@ class LiveState(ReviewState, total=False):
 
 class ParallelState(LiveState, total=False):
     workers: Annotated[dict[str, dict], or_]
+    evidence_check: dict
 
 
 def _add_worker_nodes(builder: StateGraph, client, terminal: str, with_tools: bool, focus: str = "") -> None:
@@ -97,21 +99,6 @@ def _add_worker_nodes(builder: StateGraph, client, terminal: str, with_tools: bo
         return update
     # review：检查提示词预算再调用模型，无自动重试，失败记录不会伪装成成功。
 
-    def validate(state: LiveState) -> dict:
-        """检查完整终止和候选定位，再映射为流程状态。"""
-        result = validate_response(state["raw_response"], state)
-        if state["finish_reason"] != "stop":
-            return {
-                **result, "status": "failed", "validation_status": "invalid_output",
-                "errors": [f"模型未完整正常终止：{state['finish_reason']}"],
-            }
-        status = {"validated": "completed", "incomplete": "incomplete", "invalid_output": "failed"}
-        final_status = status[result["validation_status"]]
-        if with_tools and state["context_gaps"] and final_status == "completed":
-            final_status = "incomplete"
-        return {**result, "status": final_status}
-    # validate：只有正常终止且程序校验通过才标记流程完成，候选仍未语义复核。
-
     def after_review(state: LiveState) -> str:
         """模型调用成功后校验，调用失败时结束本分支。"""
         if state["status"] == "needs_tools":
@@ -120,7 +107,7 @@ def _add_worker_nodes(builder: StateGraph, client, terminal: str, with_tools: bo
     # after_review：根据模型结果选择查阅、校验或结束分支。
 
     builder.add_node("review_change", review)
-    builder.add_node("validate_findings", validate)
+    builder.add_node("validate_findings", validate_model_result)
     routes = {"validate": "validate_findings", "done": terminal}
     if with_tools:
         builder.add_node("repository_tools", partial(execute_calls, max_calls=tool_limit))
@@ -193,7 +180,13 @@ def build_review_graph(client, report_dir: Path, with_tools: bool = False, *, pa
             builder.add_edge("collect_context", name)
         builder.add_node("merge_candidates", merge_workers)
         builder.add_edge(list(WORKER_FOCUS), "merge_candidates")
-        builder.add_edge("merge_candidates", "write_report")
+        builder.add_node("check_missing_evidence", partial(run_evidence_check, client=client))
+        builder.add_node("merge_after_evidence", merge_workers)
+        builder.add_conditional_edges("merge_candidates", route_after_discovery, {
+            "check": "check_missing_evidence", "report": "write_report",
+        })
+        builder.add_edge("check_missing_evidence", "merge_after_evidence")
+        builder.add_edge("merge_after_evidence", "write_report")
     else:
         _add_worker_nodes(builder, client, "write_report", with_tools)
         builder.add_edge("collect_context", "review_change")

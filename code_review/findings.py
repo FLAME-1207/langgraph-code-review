@@ -146,3 +146,19 @@ def validate_response(raw_response: str, context: ReviewContext) -> ValidationRe
     result["validation_status"] = "incomplete" if result["validation_errors"] else "validated"
     return result
 # validate_response：保留原始候选并生成校验结果，任何失败都不伪装成成功零问题。
+
+
+def validate_model_result(state: dict) -> dict:
+    """检查正常终止，将候选校验和覆盖缺口映射为流程状态。"""
+    result = validate_response(state["raw_response"], state)
+    if state["finish_reason"] != "stop":
+        return {
+            **result, "status": "failed", "validation_status": "invalid_output",
+            "errors": [f"模型未完整正常终止：{state['finish_reason']}"],
+        }
+    statuses = {"validated": "completed", "incomplete": "incomplete", "invalid_output": "failed"}
+    status = statuses[result["validation_status"]]
+    if state.get("context_gaps") and status == "completed":
+        status = "incomplete"
+    return {**result, "status": status}
+# validate_model_result：统一判定模型结束状态、候选校验和覆盖缺口。

@@ -48,10 +48,14 @@ def main() -> int:
                 "tool_attempts", "context_gaps", "coverage",
             )}
             if args.review_parallel:
+                fields = ("status", "validation_status", "model_attempts", "tool_attempts")
                 summary["workers"] = {
-                    name: {key: result[key] for key in ("status", "validation_status", "model_attempts", "tool_attempts")}
+                    name: {key: result[key] for key in fields}
                     for name, result in snapshot.get("workers", {}).items()
                 }
+                if "evidence_check" in snapshot:
+                    check = snapshot["evidence_check"]
+                    summary["evidence_check"] = {key: check[key] for key in (*fields, "plan")}
             print(json.dumps(summary, ensure_ascii=False, indent=2))
             return 0 if snapshot["status"] in {"completed", "no_changes"} else 3
         elif args.graph:
