@@ -1,6 +1,6 @@
 # 跨文件调用约束验收
 
-截至 2026-11-07，成对样例已在服务器创建，5 项离线检查全部通过，用时 0.404 秒。无保护组的 v1 实测漏报，v2 摘要报告了预期回归，工具轨迹待核对。有保护组和 C++ 执行尚无结果。
+截至 2026-11-07，成对样例已在服务器创建，5 项离线检查全部通过，用时 0.404 秒。无保护组 v1 漏报，v2 的候选和工具轨迹均符合该组验收标准。有保护组和 C++ 执行尚无结果。
 
 ## 为什么更换样例
 
@@ -35,9 +35,9 @@ git pull
 | 策略 | 对照 | 运行 ID | 实测 |
 | --- | --- | --- | --- |
 | `repository-review-v1` | `plain-base→plain-head` | `20261107T022515Z-315c3a2f5b1c` | `completed/validated/stop`，1 次模型请求、0 次工具调用、0 条候选，`changed_files_only`。1493 token，0.906 秒。依据样例源码，记为漏报。 |
-| `repository-review-v2` | `plain-base→plain-head` | `20261107T023602Z-674cbe5db61e` | `completed/validated/stop`，2 次模型请求、2 次工具调用、1 条候选，`changed_files_and_retrieved_context`。4849 token，3.505 秒。候选定位 `label.cpp:6`，指出 `caller.cpp:7` 将空指针传给 `std::strlen`。待核对工具轨迹。 |
+| `repository-review-v2` | `plain-base→plain-head` | `20261107T023602Z-674cbe5db61e` | `completed/validated/stop`，2 次模型请求、2 次工具调用、1 条候选，`changed_files_and_retrieved_context`。4849 token，3.505 秒。候选定位 `label.cpp:6`，指出 `caller.cpp:7` 将空指针传给 `std::strlen`。工具轨迹证实模型获得了调用点片段。 |
 
-`repository-review-v2` 要求在接口行为改变且初始材料缺少调用点证据时，先搜索 head 的调用方，再输出最终候选。无保护组的这次实测比 v1 多用 3356 token，累计模型耗时增加 2.599 秒。先从现有报告核对返回给模型的 `caller.cpp` 片段，再用同一策略评审有保护组。每次评审最多尝试 4 次模型请求和 6 次工具调用，查阅由模型发起。
+`repository-review-v2` 要求在接口行为改变且初始材料缺少调用点证据时，先搜索 head 的调用方，再输出最终候选。无保护组的这次实测比 v1 多用 3356 token，累计模型耗时增加 2.599 秒。两次 `search_code` 分别搜索 head 和 base 的 `load_label`，都返回 `caller.cpp:7` 的直接调用。head 结果的哈希已核对，搜索片段已包含判断所需的源码。下一步用同一策略评审有保护组。每次评审最多尝试 4 次模型请求和 6 次工具调用，查阅由模型发起。
 
 - 报告工具轨迹应包含caller.cpp中实际使用返回值的代码；搜索片段足够时无需再read。
 - 无保护对照的候选须关联load_label(false)→strlen(nullptr)路径，主定位仍指向变更文件。
