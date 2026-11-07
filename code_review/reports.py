@@ -23,8 +23,9 @@ def write_reports(state: dict, directory: Path) -> dict[str, str]:
     record = {**state, "report_paths": paths}
     with (directory / "review.json").open("x", encoding="utf-8") as stream:
         json.dump(record, stream, ensure_ascii=False, indent=2)
+    title = "并行发现报告" if "workers" in state else "单路代码评审报告"
     lines = [
-        "# 单路代码评审报告", "", f"运行：{state['review_id']}",
+        f"# {title}", "", f"运行：{state['review_id']}",
         f"状态：{state['status']}", f"版本：{state['base_sha']} → {state['head_sha']}",
         f"规则版本：{(state.get('review_rules') or {}).get('commit_sha', '未收集')}",
         f"覆盖：{state['coverage']}", f"校验：{state['validation_status']}",
@@ -33,6 +34,10 @@ def write_reports(state: dict, directory: Path) -> dict[str, str]:
         "候选未经独立语义复核。completed 仅表示流程和程序校验完成，不表示批准合并。",
         "未执行编译、测试或漏洞复现；详细原始响应、证据快照与错误见 review.json。", "",
     ]
+    for name, worker in state.get("workers", {}).items():
+        lines.append(f"- `{name}`　{worker['status']}，模型 {worker['model_attempts']} 次，工具 {worker['tool_attempts']} 次")
+    if state.get("workers"):
+        lines.append("")
     for finding in state["findings"]:
         lines.extend([
             f"## {finding['id']} {finding['title']}", "",
@@ -41,6 +46,9 @@ def write_reports(state: dict, directory: Path) -> dict[str, str]:
             f"触发条件：{finding['trigger']}", f"影响：{finding['impact']}",
             f"源码证据：{finding['evidence']}", f"建议：{finding['suggested_fix']}", "",
         ])
+        if "sources" in finding:
+            sources = ", ".join(f"{item['worker']}/{item['finding_id']}" for item in finding["sources"])
+            lines.extend([f"发现分支　{sources}", ""])
     if not state["findings"]:
         if state["status"] == "completed":
             lines.append("本轮模型未报告候选问题，不保证代码没有缺陷。")

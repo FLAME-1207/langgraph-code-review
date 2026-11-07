@@ -8,9 +8,9 @@
 
 **主体架构与原文七层对应、已接受的检索/复核约定：见 [架构说明](docs/ARCHITECTURE.md)。**
 
-## 当前进度：阶段二，跨文件单路验收完成
+## 当前进度 · 阶段二并行发现
 
-单路三个真实样例均符合预期，阶段一受控验收完成，见 [单路基线](docs/BASELINE.md)。v4 在 [跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) 中查阅了未修改的调用方，识别无保护组的回归，并在有保护组返回零候选。下一步接入并行发现和独立复核。
+单路三个真实样例均符合预期，见 [单路基线](docs/BASELINE.md)。v4 在 [跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) 中查阅了未修改的调用方，识别无保护组的回归，并在有保护组返回零候选。`--review-parallel` 已接入两路发现与候选汇总，真实模型验收和独立复核待进行。
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
@@ -18,7 +18,7 @@
 
 新增 `--with-context`：在上述输入上补充变更文件的 base/head 全文，以及 head 提交中的根目录 REVIEW.md。默认不加此参数时保持第 1 步输出。
 
-`--graph` 只收集材料；`--review` 保持单次模型审查；`--review-tools` 显式启用按需查阅循环。独立复核、人工审批和 PR 集成未实现。`prepared` / `context_ready` 只表示材料读取成功；`completed` 也不表示批准合并。
+`--graph` 只收集材料。`--review` 执行单次模型审查，`--review-tools` 执行单路查阅，`--review-parallel` 执行两路并行发现。`prepared` 和 `context_ready` 表示材料就绪，`completed` 表示所选流程正常结束。候选仍需独立复核。
 
 ## 阅读顺序
 
@@ -35,7 +35,7 @@
 
 需要 Git、Python 3.10 或更高版本。前两步只有标准库，无需 pip 安装或模型密钥。
 
-本节前两步仍可只用标准库运行。当前全套有59项测试（原54项加调用约束样例5项）。缺少图或模型依赖时相关测试会 skipped，不代表测试通过；请使用已安装 requirements.txt 的项目虚拟环境执行全套。
+本节前两步仍可只用标准库运行。当前全套有 64 项测试。请在安装 `requirements.txt` 的项目虚拟环境执行全套，以覆盖图和模型相关测试。
 
 ```bash
 git clone https://gitee.com/FLAME-1207/langgraph-code-review.git
@@ -101,7 +101,7 @@ START → prepare_review ── 有变更 → collect_context → END
 - 有变更时输出与直接收集材料一致，`status=context_ready`，规则哈希等于 head_sha。
 - 将 `--head buggy` 改成 `--head base`，应返回 `no_changes`，不进入收集节点，coverage 为 not_collected。
 - 非法提交、缺少规则等失败抛给调用方，命令非零退出，不展示成评审通过。
-- 本节最初验证时有17项测试；当前安装依赖后全套有59项，应无 skipped。图测试通过真实 updates 事件检查节点顺序、部分更新和跳过路径。
+- 本节最初验证时有 17 项测试。图测试通过真实 updates 事件检查节点顺序、部分更新和跳过路径。
 - 本步没有模拟审查答案，没有模型、检查点或持久记忆；只验证真实图的材料传递和调度。
 
 API 依据：[LangGraph Graph API](https://github.com/langchain-ai/docs/blob/main/src/oss/langgraph/graph-api.mdx)。
@@ -157,7 +157,7 @@ git pull
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-本节交付时有36项测试；当前全套59项，应无 skipped。单路10项集成测试通过 httpx.MockTransport 模拟 HTTP，覆盖正常/零候选、非法输出、截断、HTTP 500 不重试、空差异不请求、提示词预算、规则版本、报告不可覆盖及 CLI 退出码。
+本节交付时有 36 项测试。单路 10 项集成测试通过 httpx.MockTransport 模拟 HTTP，覆盖正常/零候选、非法输出、截断、HTTP 500 不重试、空差异不请求、提示词预算、规则版本、报告不可覆盖及 CLI 退出码。
 
 离线通过后，先只运行一次 `base→buggy` 的真实审查：
 
@@ -227,7 +227,7 @@ git pull
 .venv/bin/python demo_fixture.py --cross-file
 ```
 
-该步最初有54项测试，现全套59项，应无 skipped；创建data/cross_file_repo，包含context-base/context-head。调用方caller.cpp在两个版本间不变，仅read_value.cpp发生边界变更。该样例已创建，无需重复执行；脚本不覆盖已有目录，也不改原data/demo_repo。
+该步最初有 54 项测试。样例仓库 `data/cross_file_repo` 包含 `context-base` 和 `context-head`。调用方 `caller.cpp` 在两个版本间不变，仅 `read_value.cpp` 发生边界变更。
 
 新增10项测试用模拟HTTP驱动真实适配器、图与Git，覆盖搜索→读取→最终候选、工具ID配对、用量累加、无工具直接结束、模型/工具预算、错误或截断、历史预算、非法参数、空差异及CLI入口。这不证明真实模型会自主选择正确工具。
 
@@ -248,4 +248,25 @@ git pull
 
 本次重点核对 model_attempts/tool_attempts/coverage/context_gaps，以及报告中 tool_trace 是否出现未修改 caller.cpp 的搜索片段或读取内容；模型可仅搜索便获得足够代码，不必强制调用两个工具。若计数为零，即便正确报告边界缺陷也尚未验证真实查阅能力；若失败或不完整，保留结果先分析，不重复请求。
 
-真实观察T001已回传并核对配置：工具0次，当前不要重复本节API命令。记录见 [单路基线的T001观察](docs/BASELINE.md)；下一步按 [跨文件调用约束验收](docs/CROSS_FILE_EVAL.md) 创建新的成对样例，先只运行新增5项检查和contract_fixture.py，不改提示词，不发API。
+T001 的工具调用为 0 次。后续 v4 已在新的成对样例上验证实际查阅。两次结果见 [单路基线](docs/BASELINE.md) 和 [跨文件调用约束验收](docs/CROSS_FILE_EVAL.md)。
+
+## 阶段二第 3 步 · 并行发现
+
+在已有项目虚拟环境中执行定向离线测试，测试会创建临时样例仓库。
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p test_parallel_review.py -v
+```
+
+已有 `data/contract_repo` 时，可用同一作者目的运行真实模型对照。
+
+```bash
+.venv/bin/python -m code_review \
+  --repo data/contract_repo \
+  --base plain-base \
+  --head plain-head \
+  --intent "取消内置默认标签，缺少自定义标签时返回空指针，由调用方处理缺省行为" \
+  --review-parallel
+```
+
+两路各最多 2 次模型请求、3 次工具调用。终端 `workers` 展示两路状态和计数，`review.json` 的 `workers` 保留原始响应和工具轨迹。汇总候选的 `sources` 指向原分支及候选 ID。某一路失败时，另一条的有效候选仍会保留，运行状态为 `incomplete`。`model_elapsed_seconds` 是两路模型请求耗时之和，整轮墙钟耗时可由报告起止时间计算。

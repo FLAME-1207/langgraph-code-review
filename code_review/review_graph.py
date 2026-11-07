@@ -1,8 +1,10 @@
-"""完整单路审查图；模型客户端和输出目录作为运行依赖捕获，不进入 State。"""
+"""单路与并行发现共用评审节点，父图负责收集材料和保存报告。"""
 
 from datetime import datetime, timezone
+from functools import partial
+from operator import or_
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from langgraph.graph import END, START, StateGraph
 
@@ -10,9 +12,10 @@ from .findings import validate_response
 from .git_input import InputError
 from .graph import ReviewRequest, ReviewState, context_node, prepare_node
 from .model import ModelCallError
+from .parallel import PARALLEL_PROMPT_VERSION, WORKER_FOCUS, WORKER_RESULT_FIELDS, merge_workers
 from .prompts import PROMPT_VERSION, build_messages
 from .reports import write_reports
-from .tool_loop import (MAX_MODEL_CALLS, TOOL_INSTRUCTIONS, TOOL_PROMPT_VERSION, TOOL_SCHEMAS,
+from .tool_loop import (MAX_MODEL_CALLS, MAX_TOOL_CALLS, TOOL_INSTRUCTIONS, TOOL_PROMPT_VERSION, TOOL_SCHEMAS,
                         aggregate_usage, assistant_message, check_request_budget, execute_calls)
 
 
@@ -45,33 +48,27 @@ class LiveState(ReviewState, total=False):
     tool_schemas: list[dict]
 
 
-def build_review_graph(client, report_dir: Path, with_tools: bool = False):
-    """构建单路图，允许离线测试注入客户端，线上由命令行显式提供真实客户端。"""
-    def prepare(state: LiveState) -> dict:
-        """准备固定版本材料及本轮独立结果字段。"""
-        return {
-            **prepare_node(state), "review_id": report_dir.name,
-            "started_at": datetime.now(timezone.utc).isoformat(), "prompt_version": TOOL_PROMPT_VERSION if with_tools else PROMPT_VERSION,
-            "model_messages": [], "raw_response": "", "finish_reason": None,
-            "candidate_findings": None, "findings": [], "validation_errors": [],
-            "validation_status": "not_run", "errors": [], "usage": None,
-            "requested_model": client.model_name, "model_attempts": 0,
-            "checks": {"build": "not_run", "tests": "not_run", "independent_review": "not_run"},
-            "conversation": [], "tool_calls": [], "tool_trace": [], "context_gaps": [],
-            "tool_attempts": 0, "model_history": [],
-            "tool_schemas": TOOL_SCHEMAS if with_tools else [],
-        }
-    # prepare：准备版本证据并初始化评审记录，不清空旧运行目录中的结果。
+class ParallelState(LiveState, total=False):
+    workers: Annotated[dict[str, dict], or_]
+
+
+def _add_worker_nodes(builder: StateGraph, client, terminal: str, with_tools: bool, focus: str = "") -> None:
+    """注册可在单路图或并行子图使用的模型、查阅和校验节点。"""
+    budget_shares = len(WORKER_FOCUS) if focus else 1
+    model_limit = MAX_MODEL_CALLS // budget_shares
+    tool_limit = MAX_TOOL_CALLS // budget_shares
 
     def review(state: LiveState) -> dict:
         """组装提示词并调用一次模型，调用失败时保留可报告的失败状态。"""
         try:
-            if with_tools and state["model_attempts"] >= MAX_MODEL_CALLS:
+            if with_tools and state["model_attempts"] >= model_limit:
                 return {"status": "incomplete", "errors": ["模型调用预算耗尽，尚未获得最终候选。"]}
             messages = state["conversation"] if with_tools and state["conversation"] else build_messages(state)
             if with_tools:
                 if not state["conversation"]:
-                    messages[0]["content"] += TOOL_INSTRUCTIONS
+                    messages[0]["content"] += TOOL_INSTRUCTIONS.format(model_calls=model_limit, tool_calls=tool_limit)
+                    if focus:
+                        messages[0]["content"] += f"\n本工作者的审查侧重点：{focus}"
                 check_request_budget(messages)
         except InputError as exc:
             return {"status": "incomplete" if with_tools else "failed", "errors": [str(exc)]}
@@ -83,7 +80,7 @@ def build_review_graph(client, report_dir: Path, with_tools: bool = False):
         update = {**result, "model_messages": messages, "model_attempts": state["model_attempts"] + 1, "status": "reviewed"}
         if with_tools:
             history = [*state["model_history"], result]
-            update.update(model_history=history, usage=aggregate_usage(history), prompt_version=TOOL_PROMPT_VERSION,
+            update.update(model_history=history, usage=aggregate_usage(history),
                           model_elapsed_seconds=round(sum(item["model_elapsed_seconds"] for item in history), 3))
             try:
                 message = assistant_message(result)
@@ -93,7 +90,7 @@ def build_review_graph(client, report_dir: Path, with_tools: bool = False):
             if result["tool_calls"]:
                 if result["finish_reason"] != "tool_calls":
                     update.update(status="failed", errors=["工具请求与结束原因不一致。"])
-                elif update["model_attempts"] >= MAX_MODEL_CALLS:
+                elif update["model_attempts"] >= model_limit:
                     update.update(status="incomplete", errors=["模型调用预算耗尽，工具请求未执行。"])
                 else:
                     update["status"] = "needs_tools"
@@ -115,6 +112,60 @@ def build_review_graph(client, report_dir: Path, with_tools: bool = False):
         return {**result, "status": final_status}
     # validate：只有正常终止且程序校验通过才标记流程完成，候选仍未语义复核。
 
+    def after_review(state: LiveState) -> str:
+        """模型调用成功后校验，调用失败时结束本分支。"""
+        if state["status"] == "needs_tools":
+            return "tools"
+        return "validate" if state["status"] == "reviewed" else "done"
+    # after_review：根据模型结果选择查阅、校验或结束分支。
+
+    builder.add_node("review_change", review)
+    builder.add_node("validate_findings", validate)
+    routes = {"validate": "validate_findings", "done": terminal}
+    if with_tools:
+        builder.add_node("repository_tools", partial(execute_calls, max_calls=tool_limit))
+        routes["tools"] = "repository_tools"
+        builder.add_conditional_edges("repository_tools", after_tools, {"review": "review_change", "done": terminal})
+    builder.add_conditional_edges("review_change", after_review, routes)
+    builder.add_edge("validate_findings", terminal)
+# _add_worker_nodes：复用单路审查流程，按当前工作者的份额限制模型和工具调用。
+
+
+def _worker_node(name: str, worker):
+    """包装独立子图，只向父图返回该分支的审查结果。"""
+    def run(state: ParallelState) -> dict:
+        """读取共享快照，保存以工作者名称区分的结果。"""
+        result = worker.invoke(state)
+        return {"workers": {name: {field: result[field] for field in WORKER_RESULT_FIELDS if field in result}}}
+    # run：执行一条发现分支，避免把子图内部 State 覆盖回父图。
+
+    return run
+# _worker_node：将工作者接入并行父图，使分支之间只共享初始材料。
+
+
+def build_review_graph(client, report_dir: Path, with_tools: bool = False, *, parallel: bool = False):
+    """构建单路或并行发现图，固定材料在父图内准备一次。"""
+    with_tools = with_tools or parallel
+    prompt_version = TOOL_PROMPT_VERSION if with_tools else PROMPT_VERSION
+    if parallel:
+        prompt_version = PARALLEL_PROMPT_VERSION
+
+    def prepare(state: LiveState) -> dict:
+        """准备固定版本材料及本轮独立结果字段。"""
+        return {
+            **prepare_node(state), "review_id": report_dir.name,
+            "started_at": datetime.now(timezone.utc).isoformat(), "prompt_version": prompt_version,
+            "model_messages": [], "raw_response": "", "finish_reason": None,
+            "candidate_findings": None, "findings": [], "validation_errors": [],
+            "validation_status": "not_run", "errors": [], "usage": None,
+            "requested_model": client.model_name, "model_attempts": 0,
+            "checks": {"build": "not_run", "tests": "not_run", "independent_review": "not_run"},
+            "conversation": [], "tool_calls": [], "tool_trace": [], "context_gaps": [],
+            "tool_attempts": 0, "model_history": [],
+            "tool_schemas": TOOL_SCHEMAS if with_tools else [],
+        }
+    # prepare：准备版本证据并初始化评审记录，不清空旧运行目录中的结果。
+
     def report(state: LiveState) -> dict:
         """无差异、失败和正常结果都生成可追溯的本地报告。"""
         finished = datetime.now(timezone.utc).isoformat()
@@ -126,35 +177,32 @@ def build_review_graph(client, report_dir: Path, with_tools: bool = False):
         return "collect" if state["changed_files"] else "report"
     # after_prepare：跳过空差异的模型请求。
 
-    def after_review(state: LiveState) -> str:
-        """模型调用成功后校验，调用失败直接保存失败记录。"""
-        if state["status"] == "needs_tools":
-            return "tools"
-        return "validate" if state["status"] == "reviewed" else "report"
-    # after_review：区分有模型正文可校验与调用阶段已失败的路径。
-
-    builder = StateGraph(LiveState, input_schema=ReviewRequest)
+    state_schema = ParallelState if parallel else LiveState
+    builder = StateGraph(state_schema, input_schema=ReviewRequest)
     builder.add_node("prepare_review", prepare)
     builder.add_node("collect_context", context_node)
-    builder.add_node("review_change", review)
-    builder.add_node("validate_findings", validate)
-    builder.add_node("write_report", report)
+    builder.add_node("write_report", report, input_schema=state_schema)
     builder.add_edge(START, "prepare_review")
     builder.add_conditional_edges("prepare_review", after_prepare, {"collect": "collect_context", "report": "write_report"})
-    builder.add_edge("collect_context", "review_change")
-    routes = {"validate": "validate_findings", "report": "write_report"}
-    if with_tools:
-        builder.add_node("repository_tools", execute_calls)
-        routes["tools"] = "repository_tools"
-        builder.add_conditional_edges("repository_tools", after_tools, {"review": "review_change", "report": "write_report"})
-    builder.add_conditional_edges("review_change", after_review, routes)
-    builder.add_edge("validate_findings", "write_report")
+    if parallel:
+        for name, focus in WORKER_FOCUS.items():
+            child = StateGraph(LiveState)
+            _add_worker_nodes(child, client, END, with_tools, focus)
+            child.add_edge(START, "review_change")
+            builder.add_node(name, _worker_node(name, child.compile()))
+            builder.add_edge("collect_context", name)
+        builder.add_node("merge_candidates", merge_workers)
+        builder.add_edge(list(WORKER_FOCUS), "merge_candidates")
+        builder.add_edge("merge_candidates", "write_report")
+    else:
+        _add_worker_nodes(builder, client, "write_report", with_tools)
+        builder.add_edge("collect_context", "review_change")
     builder.add_edge("write_report", END)
     return builder.compile()
-# build_review_graph：编译包含真实审查、校验和报告的图，保留原材料图作为独立入口。
+# build_review_graph：收集一次固定材料，按所选模式调度发现并保存一份报告。
 
 
 def after_tools(state: LiveState) -> str:
     """工具完成后返回模型，预算等原因停止时直接报告。"""
-    return "review" if state["status"] == "tools_done" else "report"
-# after_tools：根据工具执行状态决定继续审查或保存不完整结果。
+    return "review" if state["status"] == "tools_done" else "done"
+# after_tools：根据工具执行状态决定继续审查或结束分支。
