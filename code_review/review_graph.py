@@ -12,8 +12,9 @@ from .graph import ReviewRequest, ReviewState, context_node, prepare_node
 from .model import ModelCallError
 from .prompts import PROMPT_VERSION, build_messages
 from .reports import write_reports
-from .tool_loop import (MAX_MODEL_CALLS, TOOL_INSTRUCTIONS, TOOL_PROMPT_VERSION, TOOL_SCHEMAS,
-                        aggregate_usage, assistant_message, check_request_budget, execute_calls)
+from .tool_loop import (MAX_MODEL_CALLS, REQUIRED_CALLER_SEARCH, TOOL_INSTRUCTIONS, TOOL_PROMPT_VERSION,
+                        TOOL_SCHEMAS, aggregate_usage, assistant_message, check_request_budget,
+                        execute_calls, requires_caller_search)
 
 
 class LiveState(ReviewState, total=False):
@@ -65,6 +66,7 @@ def build_review_graph(client, report_dir: Path, with_tools: bool = False):
 
     def review(state: LiveState) -> dict:
         """组装提示词并调用一次模型，调用失败时保留可报告的失败状态。"""
+        tool_choice = None
         try:
             if with_tools and state["model_attempts"] >= MAX_MODEL_CALLS:
                 return {"status": "incomplete", "errors": ["模型调用预算耗尽，尚未获得最终候选。"]}
@@ -72,17 +74,21 @@ def build_review_graph(client, report_dir: Path, with_tools: bool = False):
             if with_tools:
                 if not state["conversation"]:
                     messages[0]["content"] += TOOL_INSTRUCTIONS
+                    if requires_caller_search(state["source_context"]):
+                        tool_choice = "search_code"
+                        messages[0]["content"] += REQUIRED_CALLER_SEARCH
                 check_request_budget(messages)
         except InputError as exc:
             return {"status": "incomplete" if with_tools else "failed", "errors": [str(exc)]}
         try:
-            result = client.complete(messages, tools=TOOL_SCHEMAS) if with_tools else client.complete(messages)
+            result = (client.complete(messages, tools=TOOL_SCHEMAS, tool_choice=tool_choice)
+                      if with_tools else client.complete(messages))
         except ModelCallError as exc:
             return {"model_messages": messages, "model_attempts": state["model_attempts"] + 1,
                     "usage": None, "model_elapsed_seconds": None, "status": "failed", "errors": [str(exc)]}
         update = {**result, "model_messages": messages, "model_attempts": state["model_attempts"] + 1, "status": "reviewed"}
         if with_tools:
-            history = [*state["model_history"], result]
+            history = [*state["model_history"], {**result, "tool_choice": tool_choice}]
             update.update(model_history=history, usage=aggregate_usage(history), prompt_version=TOOL_PROMPT_VERSION,
                           model_elapsed_seconds=round(sum(item["model_elapsed_seconds"] for item in history), 3))
             try:
@@ -90,6 +96,12 @@ def build_review_graph(client, report_dir: Path, with_tools: bool = False):
             except InputError as exc:
                 return {**update, "status": "failed", "errors": [str(exc)]}
             update["conversation"] = [*messages, message]
+            if tool_choice and not any(
+                call["name"] == tool_choice and call["args"].get("version", "head") == "head"
+                for call in result["tool_calls"]
+            ):
+                gap = "首轮缺少对 head 的必需调用点搜索。"
+                return {**update, "status": "incomplete", "context_gaps": [gap]}
             if result["tool_calls"]:
                 if result["finish_reason"] != "tool_calls":
                     update.update(status="failed", errors=["工具请求与结束原因不一致。"])

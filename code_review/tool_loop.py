@@ -1,7 +1,9 @@
 """仓库工具协议和循环预算；不给模型执行任意命令的入口。"""
 
 import json
+import re
 
+from .context import FileContext
 from .git_input import InputError
 from .prompts import MAX_PROMPT_BYTES
 from .repository import RepositoryReader
@@ -9,7 +11,9 @@ from .repository import RepositoryReader
 
 MAX_MODEL_CALLS = 4
 MAX_TOOL_CALLS = 6
-TOOL_PROMPT_VERSION = "repository-review-v2"
+TOOL_PROMPT_VERSION = "repository-review-v3"
+NULL_RETURN = re.compile(r"(?m)^[ \t]*return[ \t]+nullptr[ \t]*;[ \t]*(?://[^\r\n]*)?\r?$")
+REQUIRED_CALLER_SEARCH = "\n本次 C++ 源码新增了独立的 return nullptr; 行。首轮用 search_code 按所在函数名搜索 head 的调用点，后续根据证据给出评审结论。"
 TOOL_INSTRUCTIONS = """\n你可以按需调用 search_code/read_code 搜索并阅读固定版本仓库。
 在输出最终 JSON（包括零候选）之前，比较 base 和 head 的接口行为。若函数改变了返回值的可空性、默认值、错误语义或输入前置条件，且初始材料没有足够的调用点证据，下一步先用 search_code 在 head 中按函数名查找调用方，核对调用方如何使用结果或处理新条件。
 作者的修改意图只描述预期行为，不能证明现有调用方已适配。搜索结果自带附近代码，只有片段不足以判断时才用 read_code 展开。其他变更按证据缺口决定是否查阅。
@@ -34,6 +38,17 @@ TOOL_SCHEMAS = [
         }, "required": ["path"], "additionalProperties": False},
     }},
 ]
+
+
+def requires_caller_search(files: list[FileContext]) -> bool:
+    """对源码中新出现的独立空指针返回语句开启首轮查阅要求。"""
+    return any(
+        item["path"] != "REVIEW.md"
+        and len(NULL_RETURN.findall(item["head_content"] or ""))
+        > len(NULL_RETURN.findall(item["base_content"] or ""))
+        for item in files
+    )
+# requires_caller_search：比较前后源码中的直接空返回行数，识别需要首轮查阅的窄范围信号。
 
 
 def check_request_budget(messages: list[dict]) -> None:
