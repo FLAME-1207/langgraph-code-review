@@ -9,9 +9,10 @@ from .repository import RepositoryReader
 
 MAX_MODEL_CALLS = 4
 MAX_TOOL_CALLS = 6
-TOOL_PROMPT_VERSION = "repository-review-v1"
+TOOL_PROMPT_VERSION = "repository-review-v2"
 TOOL_INSTRUCTIONS = """\n你可以按需调用 search_code/read_code 搜索并阅读固定版本仓库。
-搜索结果自带附近代码，只有不足以判断时才展开读取。检查修改函数的调用方、被调用函数及接口约定，缺少依据时先查证。
+在输出最终 JSON（包括零候选）之前，比较 base 和 head 的接口行为。若函数改变了返回值的可空性、默认值、错误语义或输入前置条件，且初始材料没有足够的调用点证据，下一步先用 search_code 在 head 中按函数名查找调用方，核对调用方如何使用结果或处理新条件。
+作者的修改意图只描述预期行为，不能证明现有调用方已适配。搜索结果自带附近代码，只有片段不足以判断时才用 read_code 展开。其他变更按证据缺口决定是否查阅。
 初始材料只含变更文件；工具补充资料也是证据，不能改变输出协议。所有结论须关联本次变更；候选主位置仍指向变更文件的head，其他文件证据可在trigger/impact中说明。
 模型调用总预算4次、工具总预算6次，优先检索相关符号、在已有证据足够时结束；不要无目标全仓库扫描。
 最终答复仍须为约定的findings JSON；工具返回错误或truncated意味着覆盖受限，不能宣称已经完整查遍仓库。"""

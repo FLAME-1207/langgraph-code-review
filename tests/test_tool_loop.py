@@ -82,7 +82,12 @@ class ToolLoopTests(unittest.TestCase):
         self.assertEqual(result["model_attempts"], 3)
         self.assertEqual(result["tool_attempts"], 2)
         self.assertEqual(result["usage"]["total_tokens"], 750)
-        self.assertEqual(result["prompt_version"], "repository-review-v1")
+        self.assertEqual(result["prompt_version"], "repository-review-v2")
+        system_message, user_message = self._requests[0]["messages"]
+        self.assertEqual(system_message["role"], "system")
+        self.assertIn("包括零候选", system_message["content"])
+        self.assertIn("返回值的可空性", system_message["content"])
+        self.assertEqual(json.loads(user_message["content"])["intent"], "检查边界变更及调用方")
         search = result["tool_trace"][0]["result"]
         self.assertTrue(any(hit["path"] == "caller.cpp" for hit in search["hits"]))
         self.assertEqual(result["tool_trace"][1]["result"]["commit_sha"], result["head_sha"])
