@@ -12,24 +12,32 @@ from .context import collect_context
 def main() -> int:
     """解析参数，按模式收集材料或执行模型审查，输出摘要和准确退出码。"""
     parser = argparse.ArgumentParser(description="固定版本评审；--review、--review-tools、--review-parallel 会调用真实模型")
-    parser.add_argument("--repo", required=True)
-    parser.add_argument("--base", required=True)
-    parser.add_argument("--head", required=True)
-    parser.add_argument("--intent", required=True, help="作者本次修改的目的，不是审查指令")
+    parser.add_argument("--repo")
+    parser.add_argument("--base")
+    parser.add_argument("--head")
+    parser.add_argument("--intent", help="作者本次修改的目的，不是审查指令")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--with-context", action="store_true", help="直接调用函数补充源码和规则")
     mode.add_argument("--graph", action="store_true", help="由 LangGraph 调度输入准备和上下文收集")
     mode.add_argument("--review", action="store_true", help="真实模型单路审查，保存报告；最多一次模型请求")
     mode.add_argument("--review-tools", action="store_true", help="按需仓库查阅，最多4次模型/6次工具调用")
     mode.add_argument("--review-parallel", action="store_true", help="两路并行发现，共用4次模型/6次工具调用上限")
+    mode.add_argument("--verify-report", help="从已有 review.json 独立复核候选，最多8次模型/12次工具调用")
+    parser.add_argument("--finding-id", action="append", help="复核指定候选 ID，可重复此选项")
     parser.add_argument("--reports-dir", default="reports", help="模型审查模式的本地运行记录根目录")
     args = parser.parse_args()
+    if args.verify_report:
+        if args.base or args.head or args.intent:
+            parser.error("复核使用报告中的固定版本和修改目的，请仅用 --repo 指定仓库位置。")
+    elif not all((args.repo, args.base, args.head, args.intent)) or args.finding_id:
+        parser.error("发现模式需要 --repo、--base、--head、--intent。--finding-id 仅用于复核模式。")
     try:
-        if args.review or args.review_tools or args.review_parallel:
+        if args.review or args.review_tools or args.review_parallel or args.verify_report:
             try:
                 from .model import DeepSeekReviewer
                 from .reports import create_report_dir
                 from .review_graph import build_review_graph
+                from .verification import build_verification_graph
             except ModuleNotFoundError as exc:
                 raise InputError("模型依赖未就绪，请在项目虚拟环境中 pip install -r requirements.txt。") from exc
             key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
@@ -38,10 +46,15 @@ def main() -> int:
             client = DeepSeekReviewer(key, os.environ.get("DEEPSEEK_MODEL", "deepseek-flash"))
             directory = create_report_dir(args.reports_dir)
             print(f"运行记录目录：{directory}", file=sys.stderr, flush=True)
-            graph = build_review_graph(client, directory, with_tools=args.review_tools, parallel=args.review_parallel)
-            snapshot = graph.invoke({
-                "repo": args.repo, "base": args.base, "head": args.head, "intent": args.intent,
-            })
+            if args.verify_report:
+                graph = build_verification_graph(client, directory)
+                result = graph.invoke({"source_report": args.verify_report, "repo": args.repo, "finding_ids": args.finding_id})
+                snapshot = result["snapshot"]
+            else:
+                graph = build_review_graph(client, directory, with_tools=args.review_tools, parallel=args.review_parallel)
+                snapshot = graph.invoke({
+                    "repo": args.repo, "base": args.base, "head": args.head, "intent": args.intent,
+                })
             summary = {name: snapshot.get(name) for name in (
                 "review_id", "status", "validation_status", "finish_reason", "requested_model", "model",
                 "usage", "model_attempts", "model_elapsed_seconds", "findings", "validation_errors", "errors", "report_paths",
@@ -56,8 +69,14 @@ def main() -> int:
                 if "evidence_check" in snapshot:
                     check = snapshot["evidence_check"]
                     summary["evidence_check"] = {key: check[key] for key in (*fields, "plan")}
+            if args.verify_report:
+                summary.update({key: snapshot[key] for key in ("source_review_id", "verification_summary", "rejected_findings", "uncertain_findings")})
+                summary["verifications"] = [
+                    {key: item[key] for key in ("finding_id", "status", "verification_status", "reason", "evidence")}
+                    for item in snapshot["verifications"]
+                ]
             print(json.dumps(summary, ensure_ascii=False, indent=2))
-            return 0 if snapshot["status"] in {"completed", "no_changes"} else 3
+            return 0 if snapshot["status"] in {"completed", "no_changes", "no_candidates"} else 3
         elif args.graph:
             try:
                 from .graph import build_graph

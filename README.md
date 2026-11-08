@@ -8,9 +8,9 @@
 
 **主体架构与原文七层对应、已接受的检索/复核约定：见 [架构说明](docs/ARCHITECTURE.md)。**
 
-## 当前进度 · 阶段二并行发现
+## 当前进度 · 阶段二独立复核
 
-单路三个真实样例均符合预期，见 [单路基线](docs/BASELINE.md)。v4 已通过 [跨文件调用约束对照](docs/CROSS_FILE_EVAL.md)。并行首测两路均跳过查阅，漏报了无保护组的回归。`--review-parallel` 已加入定向证据补查，真实模型补验和独立复核待进行。
+单路与并行 v2 均通过 [跨文件调用约束对照](docs/CROSS_FILE_EVAL.md)，真实补查已在有保护组取回关键代码。新增 `--verify-report` 从已有报告逐条独立复核，服务器验收待进行。历史单路结果见 [单路基线](docs/BASELINE.md)。
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
@@ -35,7 +35,7 @@
 
 需要 Git、Python 3.10 或更高版本。前两步只有标准库，无需 pip 安装或模型密钥。
 
-本节前两步仍可只用标准库运行。当前全套有 68 项测试。请在安装 `requirements.txt` 的项目虚拟环境执行全套，以覆盖图和模型相关测试。
+本节前两步仍可只用标准库运行。当前全套有 76 项测试。请在安装 `requirements.txt` 的项目虚拟环境执行全套，以覆盖图和模型相关测试。
 
 ```bash
 git clone https://gitee.com/FLAME-1207/langgraph-code-review.git
@@ -177,7 +177,7 @@ JSON 模式及请求字段依据 [DeepSeek JSON Output](https://api-docs.deepsee
 终端展示摘要及 `report_paths`，本地 `reports/<独立运行ID>/` 保存：
 
 - `review.json`：固定版本证据、完整提示词、原始响应、候选、错误、用量和未运行检查等记录，不包含密钥。
-- `review.md`：可读结果与限制。所有候选仍 unverified，没有独立复核，也没有实际编译/测试结果。
+- `review.md` 保存可读结果和覆盖范围。发现模式的候选为 `unverified`，独立复核模式记录具体结论。
 
 状态：completed 为模型正常终止且程序校验通过；incomplete 为部分候选不合格；failed 为请求/输出失败；no_changes 不调用模型。退出码分别为 0（completed/no_changes）、3（failed/incomplete）、2（输入/依赖/本地读写错误）。model_attempts 记录调用尝试数，不证明远端接受或计费成功。
 
@@ -272,3 +272,25 @@ T001 的工具调用为 0 次。后续 v4 已在新的成对样例上验证实�
 两路各最多 2 次模型请求、3 次工具调用。终端 `workers` 展示两路状态和计数，`review.json` 的 `workers` 保留原始响应和工具轨迹。汇总候选的 `sources` 指向原分支及候选 ID。某一路失败时，另一条的有效候选仍会保留，运行状态为 `incomplete`。
 
 两路都正常结束、返回零候选且未调用工具时，`evidence_check` 会使用剩余预算。模型先给出至多 3 个搜索符号及理由，程序搜索固定 head，最后将片段交给模型输出候选。空计划保留理由和原覆盖范围，计划无效或查阅失败会留下错误记录。总上限为 4 次模型请求、6 次工具调用。`model_elapsed_seconds` 是所有模型请求的累计耗时，墙钟耗时可由报告起止时间计算。
+
+## 阶段二第 4 步 · 独立复核
+
+先在已有虚拟环境运行 8 项离线测试，测试使用人工候选、人工模型响应和真实 Git 源码。
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p test_verification.py -v
+```
+
+复核入口从已有发现报告读取冻结的提交和修改目的，重新从 Git 收集材料，并为每条候选建立独立会话。下面选择已保存的无保护组 `F0001`，最多请求模型 3 次。
+
+```bash
+.venv/bin/python -m code_review \
+  --verify-report reports/20261107T084954Z-367c67301245/review.json \
+  --finding-id F0001
+```
+
+`--finding-id` 可重复指定，省略时按原报告顺序复核全部候选。仓库迁移后可用 `--repo` 指定位置。每条候选最多 3 次模型请求、4 次工具调用，整轮最多 8 次请求、12 次工具调用。用完预算的候选保留为 `uncertain`，附具体原因。
+
+复核输出包含 `confirmed`、`rejected`、`uncertain` 及理由和原文引用。每条引用附 base/head、路径、行号和程序补入的提交哈希，引用范围必须在本轮实际提供的源码中。源码存在、引文匹配和模型的语义判断分别记录。工具失败或截断会保留上下文缺口。
+
+结果保存在新的报告目录。`findings` 汇总已确认候选，`rejected_findings` 和 `uncertain_findings` 保留其余候选，`verifications` 保存每条的请求、工具轨迹、结论与错误。`source_report_sha256` 记录来源内容哈希。`completed` 表示复核流程结束，具体结果看 `verification_summary`。首版每候选运行一个复核者。
