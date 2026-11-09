@@ -102,6 +102,21 @@ def write_reports(state: dict, directory: Path) -> dict[str, str]:
             lines.append("没有待审查差异，未调用模型。")
         else:
             lines.append("本轮失败或不完整，不能解释为未发现问题。")
+    if "security_review" in state:
+        security = state["security_review"]
+        gate = state["security_gate"]
+        lines.extend(["", "## 独立安全评审", "",
+                      f"提交　`{security['head_sha']}`",
+                      f"状态　`{security['status']}`，门禁　`{gate['status']}`",
+                      f"模型 {security['model_attempts']} 次，工具 {security['tool_attempts']} 次", "",
+                      "安全候选已校验源码位置，仍需处理或人工确认。", ""])
+        for item in security["findings"]:
+            lines.extend([f"### {item['id']} {item['title']}", "",
+                          f"位置　{item['path']}:{item['start_line']}-{item['end_line']}，严重程度　{item['severity']}",
+                          f"触发条件　{item['trigger']}", f"影响　{item['impact']}",
+                          "", "```cpp", item["evidence"], "```", "", f"建议　{item['suggested_fix']}", ""])
+        for blocker in gate["blockers"]:
+            lines.append(f"- 阻塞项　`{blocker['reason']}` {blocker.get('finding_id', '')}".rstrip())
     lines.extend(["", "## 处理错误", "", json.dumps({
         "errors": state["errors"], "validation_errors": state["validation_errors"],
         "context_gaps": state.get("context_gaps", []),

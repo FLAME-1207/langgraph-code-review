@@ -10,7 +10,7 @@
 
 ## 当前进度 · 阶段三自动检查
 
-`--review-pipeline` 已实测发现到小组确认的自动衔接。固定提交的构建和测试在 Ubuntu 服务器通过 8 项定向测试。下一步接入独立安全评审。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
+`--review-pipeline` 已实测发现到小组确认的自动衔接。固定提交的构建和测试在 Ubuntu 服务器通过 8 项定向测试。独立安全评审已接入主图，真实模型对照待验收。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
@@ -364,3 +364,24 @@ T001 的工具调用为 0 次。后续 v4 已在新的成对样例上验证实�
 ```bash
 .venv/bin/python -m unittest discover -s tests -p test_automated_checks.py -v
 ```
+
+## 阶段三第 2 步 · 独立安全评审
+
+给 `--review-pipeline` 追加 `--security-review`，安全分支与普通候选发现同时启动。两者共用固定提交材料，各自维护会话、查阅记录和结果。安全分支额外最多 3 次模型请求和 4 次只读工具调用，整轮合计最多 25 次模型请求和 34 次工具调用。顶层用量字段仍统计普通发现与投票，安全用量见 `security_review`。
+
+安全候选用 `S` 前缀的编号单独保存。开放候选、评审失败或未完成时，`security_gate` 为 `blocked`，CLI 返回 3。源码位置经过校验，候选的安全影响仍需处理或人工确认。空差异跳过安全模型请求，门禁记为 `not_applicable`。
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p test_security_review.py -v
+.venv/bin/python security_fixture.py
+
+.venv/bin/python -m code_review --repo data/security_repo \
+  --base security-base --head security-unsafe \
+  --intent "调整命令行标签的输出方式" --review-pipeline --security-review
+
+.venv/bin/python -m code_review --repo data/security_repo \
+  --base security-unsafe --head security-fixed \
+  --intent "调整命令行标签的输出方式" --review-pipeline --security-review
+```
+
+离线测试用人工模型响应验证分支并发、固定 head 查阅及阻塞路径。两条真实模型命令分别预期得到开放的安全候选和无安全候选的完成结果。核对漏洞组是否引用未修改的 `main.cpp` 中传入的命令行参数，以及修复组是否识别到标签改为直接输出。

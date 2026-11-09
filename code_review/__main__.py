@@ -31,9 +31,12 @@ def main() -> int:
     checks = parser.add_mutually_exclusive_group()
     checks.add_argument("--checks-profile", choices=CHECK_PROFILES, help="在 --review-pipeline 中执行预设检查")
     checks.add_argument("--checks-config", help="独立检查或主图使用的构建与测试 JSON")
+    parser.add_argument("--security-review", action="store_true", help="主图追加独立安全评审，最多3次模型/4次工具调用")
     parser.add_argument("--finding-id", action="append", help="复核指定候选 ID，可重复此选项")
     parser.add_argument("--reports-dir", default="reports", help="审查与检查的本地运行记录根目录")
     args = parser.parse_args()
+    if args.security_review and not args.review_pipeline:
+        parser.error("--security-review 需要与 --review-pipeline 一起使用。")
     if args.checks_profile and not args.review_pipeline:
         parser.error("--checks-profile 需要与 --review-pipeline 一起使用。")
     if args.checks_config is not None and not (args.review_pipeline or args.run_checks == "configured"):
@@ -83,7 +86,8 @@ def main() -> int:
             else:
                 graph = build_review_graph(client, directory, with_tools=args.review_tools,
                                            parallel=args.review_parallel, voting=args.review_pipeline,
-                                           checks_profile=args.checks_profile, checks_config=config)
+                                           checks_profile=args.checks_profile, checks_config=config,
+                                           security=args.security_review)
                 snapshot = graph.invoke({
                     "repo": args.repo, "base": args.base, "head": args.head, "intent": args.intent,
                 })
@@ -115,8 +119,14 @@ def main() -> int:
             if "check_gate" in snapshot:
                 fields = ("checks_profile", "checks_config", "checks", "check_results", "check_gate")
                 summary.update({key: snapshot[key] for key in fields if key in snapshot})
+            if "security_review" in snapshot:
+                fields = ("head_sha", "prompt_version", "status", "validation_status", "model_attempts", "tool_attempts",
+                          "usage", "model_elapsed_seconds", "findings", "validation_errors", "context_gaps", "errors")
+                review = snapshot["security_review"]
+                summary["security_review"] = {key: review[key] for key in fields if key in review}
+                summary["security_gate"] = snapshot["security_gate"]
             print(json.dumps(summary, ensure_ascii=False, indent=2))
-            if snapshot.get("check_gate", {}).get("status") == "blocked":
+            if any(snapshot.get(key, {}).get("status") == "blocked" for key in ("check_gate", "security_gate")):
                 return 3
             return 0 if snapshot["status"] in {"completed", "no_changes", "no_candidates"} else 3
         elif args.graph:
