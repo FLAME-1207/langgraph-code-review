@@ -11,6 +11,7 @@ from langgraph.graph import END, START, StateGraph
 from .checks import CHECK_PROFILES, CheckConfig, run_configured_checks, run_contract_checks
 from .evidence_check import route_after_discovery, run_evidence_check
 from .findings import validate_model_result
+from .gate import evaluate_review_gate
 from .git_input import InputError
 from .graph import ReviewRequest, ReviewState, context_node, prepare_node
 from .model import ModelCallError
@@ -73,6 +74,7 @@ class PipelineState(ParallelState, total=False):
     check_gate: dict
     security_review: dict
     security_gate: dict
+    review_gate: dict
 
 
 def _add_worker_nodes(builder: StateGraph, client, terminal: str, with_tools: bool, focus: str = "",
@@ -218,12 +220,14 @@ def build_review_graph(client, report_dir: Path, with_tools: bool = False, *, pa
     builder.add_conditional_edges("prepare_review", after_prepare, prepared_routes)
     if voting:
         pipeline_tail = "vote_on_candidates"
+        checks_enabled = checks_profile is not None or checks_config is not None
         builder.add_node("vote_on_candidates", partial(apply_panel, panel=build_voting_graph(client)))
-        if checks_profile or checks_config is not None:
+        if checks_enabled:
             runner = run_contract_checks if checks_config is None else partial(run_configured_checks, config=checks_config)
             builder.add_node("run_automated_checks", runner)
             builder.add_edge("vote_on_candidates", "run_automated_checks")
             pipeline_tail = "run_automated_checks"
+        gate_inputs = [pipeline_tail]
         if security:
             child = StateGraph(LiveState)
             _add_worker_nodes(child, client, END, with_tools=True, security=True)
@@ -233,9 +237,11 @@ def build_review_graph(client, report_dir: Path, with_tools: bool = False, *, pa
             builder.add_node("vote_on_security_candidates", partial(vote_on_security_candidates, panel=security_panel))
             builder.add_edge("collect_context", "security_review")
             builder.add_edge("security_review", "vote_on_security_candidates")
-            builder.add_edge([pipeline_tail, "vote_on_security_candidates"], "write_report")
-        else:
-            builder.add_edge(pipeline_tail, "write_report")
+            gate_inputs.append("vote_on_security_candidates")
+        builder.add_node("evaluate_review_gate", partial(evaluate_review_gate, require_security=security,
+                                                         require_checks=checks_enabled))
+        builder.add_edge(gate_inputs, "evaluate_review_gate")
+        builder.add_edge("evaluate_review_gate", "write_report")
     if parallel:
         for name, focus in WORKER_FOCUS.items():
             child = StateGraph(LiveState)

@@ -40,6 +40,15 @@ def write_reports(state: dict, directory: Path) -> dict[str, str]:
         qualification,
         execution_note, "详细原始响应、证据快照与错误见 review.json。", "",
     ]
+    if "review_gate" in state:
+        gate = state["review_gate"]
+        lines.extend([f"统一门禁　`{gate['status']}`", ""])
+        for source, status in gate["components"].items():
+            lines.append(f"- `{source}`　`{status}`")
+        for item in gate["blockers"]:
+            location = item.get("finding_id") or item.get("check") or item.get("phase", "")
+            lines.append(f"- 阻塞项　`{item['source']}`　`{item['reason']}` {location}".rstrip())
+        lines.append("")
     if "check_gate" in state:
         gate = state["check_gate"]
         lines.extend([f"自动检查门禁　`{gate['status']}`", ""])

@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from code_review.__main__ import main
+from code_review.gate import evaluate_review_gate
 from code_review.reports import create_report_dir
 from contract_fixture import CHANGE_INTENT, create_contract_demo
 from test_parallel_review import CANDIDATE, response
@@ -36,6 +37,67 @@ def vote_response(status: str, evidence: list | None = None, *, reason: str = "�
         "verification_status": status, "reason": reason, "evidence": evidence or [],
     })}
 # vote_response：生成模拟模型票，不代表真实模型结论。
+
+
+class ReviewGateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        phase = {"head_sha": "current", "status": "completed"}
+        self._state = {
+            "head_sha": "current", "changed_files": ["label.cpp"],
+            "discovery": phase, "voting": {**phase, "status": "not_run"},
+            "security_gate": {"head_sha": "current", "status": "passed", "blockers": []},
+            "check_gate": {"head_sha": "current", "status": "passed", "blockers": []},
+        }
+    # setUp：准备同一提交的三类通过证据。
+
+    def test_required_results_must_exist_and_match_head(self) -> None:
+        expected = (
+            ("discovery", "ordinary_review"), ("voting", "ordinary_review"),
+            ("security_gate", "security_review"), ("check_gate", "automated_checks"),
+        )
+        for field, source in expected:
+            for reason in ("missing", "head_mismatch"):
+                with self.subTest(field=field, reason=reason):
+                    state = self._state.copy()
+                    if reason == "missing":
+                        del state[field]
+                    else:
+                        state[field] = {**state[field], "head_sha": "previous"}
+                    gate = evaluate_review_gate(state, require_security=True, require_checks=True)["review_gate"]
+                    self.assertEqual(gate["status"], "blocked")
+                    self.assertEqual(gate["blockers"][0]["source"], source)
+                    self.assertEqual(gate["blockers"][0]["reason"], reason)
+    # test_required_results_must_exist_and_match_head：缺失或旧提交的必需证据无法放行。
+
+    def test_gate_collects_blockers_from_all_components(self) -> None:
+        state = {
+            **self._state, "candidates": [{"id": "F0001"}, {"id": "F0002"}],
+            "voting": {**self._state["voting"], "status": "completed"},
+            "findings": [{"id": "F0001"}], "uncertain_findings": [{"id": "F0002"}],
+            "security_gate": {**self._state["security_gate"], "status": "blocked",
+                              "blockers": [{"reason": "open_finding", "finding_id": "S0001"}]},
+            "check_gate": {**self._state["check_gate"], "status": "blocked",
+                           "blockers": [{"reason": "failed", "check": "tests"}]},
+        }
+        gate = evaluate_review_gate(state, require_security=True, require_checks=True)["review_gate"]
+        self.assertEqual(gate["status"], "blocked")
+        self.assertEqual(gate["blockers"], [
+            {"source": "ordinary_review", "reason": "open_finding", "finding_id": "F0001"},
+            {"source": "ordinary_review", "reason": "unresolved_finding", "finding_id": "F0002"},
+            {"source": "security_review", "reason": "open_finding", "finding_id": "S0001"},
+            {"source": "automated_checks", "reason": "failed", "check": "tests"},
+        ])
+    # test_gate_collects_blockers_from_all_components：同时保留所有阻塞来源和可定位的标识。
+
+    def test_passing_and_unselected_components_are_distinct(self) -> None:
+        gate = evaluate_review_gate(self._state, require_security=True, require_checks=True)["review_gate"]
+        self.assertEqual(gate["status"], "passed")
+        self.assertEqual(gate["components"], dict.fromkeys(("ordinary_review", "security_review", "automated_checks"), "passed"))
+        gate = evaluate_review_gate(self._state, require_security=False, require_checks=False)["review_gate"]
+        self.assertEqual(gate["components"], {
+            "ordinary_review": "passed", "security_review": "not_required", "automated_checks": "not_required",
+        })
+    # test_passing_and_unselected_components_are_distinct：未启用的分支有明确状态。
 
 
 @unittest.skipIf(build_review_graph is None, "需要项目虚拟环境中的图和模型依赖")
@@ -104,6 +166,10 @@ class ReviewPipelineTests(unittest.TestCase):
         self.assertEqual(initial_messages, [initial_messages[0]] * 3)
         saved = json.loads(Path(result["report_paths"]["json"]).read_text(encoding="utf-8"))
         self.assertEqual(saved["verifications"], result["verifications"])
+        self.assertEqual(saved["review_gate"]["head_sha"], saved["head_sha"])
+        self.assertEqual(saved["review_gate"]["blockers"], [
+            {"source": "ordinary_review", "reason": "open_finding", "finding_id": "F0001"},
+        ])
         self.assertIn("投票规则", Path(result["report_paths"]["markdown"]).read_text(encoding="utf-8"))
     # test_workers_find_and_two_independent_votes_confirm：验收主图接线、并发、阈值与报告留痕。
 
@@ -125,6 +191,7 @@ class ReviewPipelineTests(unittest.TestCase):
         result = self._run(complete, group="guarded")
         self.assertEqual(result["findings"], [])
         self.assertEqual(result["rejected_findings"][0]["id"], "F0001")
+        self.assertEqual(result["review_gate"]["status"], "passed")
         self.assertEqual(result["verifications"][0]["vote_counts"]["rejected"], 3)
         replay = load_verification_input({"source_report": result["report_paths"]["json"], "finding_ids": ["F0001"]})
         self.assertEqual(replay["candidates"], result["candidates"])
@@ -165,6 +232,9 @@ class ReviewPipelineTests(unittest.TestCase):
         self.assertEqual(result["candidates"][0]["sources"][0]["worker"], "evidence_check")
         self.assertEqual(result["findings"], [])
         self.assertEqual(result["uncertain_findings"][0]["id"], "F0001")
+        self.assertEqual(result["review_gate"]["blockers"], [
+            {"source": "ordinary_review", "reason": "unresolved_finding", "finding_id": "F0001"},
+        ])
         self.assertEqual(result["verifications"][0]["vote_counts"], {"confirmed": 1, "rejected": 0, "uncertain": 2})
     # test_evidence_fallback_candidate_reaches_panel：验证两张缺少证据的票不会形成驳回多数。
 

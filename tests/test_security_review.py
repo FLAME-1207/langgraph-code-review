@@ -99,8 +99,15 @@ class SecurityReviewTests(unittest.TestCase):
         self.assertEqual(summary["security_review"]["voting"]["model_attempts"], 6)
         self.assertEqual(summary["security_review"]["findings"][0]["verification_status"], "confirmed")
         self.assertEqual(summary["security_gate"]["blockers"], [{"reason": "open_finding", "finding_id": "S0001"}])
+        self.assertEqual(summary["review_gate"]["components"], {
+            "ordinary_review": "passed", "security_review": "blocked", "automated_checks": "passed",
+        })
+        self.assertEqual(summary["review_gate"]["blockers"], [
+            {"source": "security_review", "reason": "open_finding", "finding_id": "S0001"},
+        ])
         saved = json.loads(Path(summary["report_paths"]["json"]).read_text(encoding="utf-8"))
         self.assertEqual(saved["security_gate"]["head_sha"], saved["head_sha"])
+        self.assertEqual(saved["review_gate"], summary["review_gate"])
         self.assertEqual(saved["security_review"]["tool_trace"][0]["result"]["commit_sha"], saved["head_sha"])
         record = saved["security_review"]["verifications"][0]
         self.assertEqual(record["vote_counts"]["confirmed"], 3)
@@ -109,6 +116,7 @@ class SecurityReviewTests(unittest.TestCase):
         markdown = Path(summary["report_paths"]["markdown"]).read_text(encoding="utf-8")
         self.assertIn("S0001", markdown)
         self.assertIn("确认 3 票", markdown)
+        self.assertIn("统一门禁　`blocked`", markdown)
     # test_parallel_security_blocks_with_evidence_and_passing_checks：验证独立并发、固定证据、报告汇合及阻塞退出。
 
     def test_fixed_and_empty_diffs_have_distinct_states(self) -> None:
@@ -120,12 +128,14 @@ class SecurityReviewTests(unittest.TestCase):
 
         result = self._run(complete, "security-unsafe", "security-fixed")
         self.assertEqual(result["security_gate"]["status"], "passed")
+        self.assertEqual(result["review_gate"]["status"], "passed")
         self.assertEqual(result["security_review"]["model_attempts"], 1)
         unexpected = Mock(side_effect=AssertionError("无差异不应调用模型"))
         result = self._run(unexpected, "security-fixed", "security-fixed")
         self.assertEqual(result["security_review"]["status"], "no_changes")
         self.assertEqual(result["security_review"]["model_attempts"], 0)
         self.assertEqual(result["security_gate"]["status"], "not_applicable")
+        self.assertEqual(result["review_gate"]["status"], "not_applicable")
         unexpected.assert_not_called()
     # test_fixed_and_empty_diffs_have_distinct_states：区分评审通过与无变更无需评审。
 

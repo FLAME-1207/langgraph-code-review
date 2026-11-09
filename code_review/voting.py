@@ -139,13 +139,13 @@ def review_candidates(state: dict, *, panel, prompt_version: str = VERIFICATION_
 def apply_panel(state: dict, *, panel) -> dict:
     """合并普通发现与复核的状态和用量。"""
     review = review_candidates(state, panel=panel)
-    discovery = {key: state.get(key) for key in STAGE_METRICS}
-    voting = review["voting"]
+    discovery = {**{key: state.get(key) for key in STAGE_METRICS}, "head_sha": state["head_sha"]}
+    voting = {**review["voting"], "head_sha": state["head_sha"]}
     status = voting["status"]
     stages = [stage for stage in (discovery, voting) if stage["model_attempts"]]
     times = [stage["model_elapsed_seconds"] for stage in stages]
     return {
-        **review, "discovery": discovery,
+        **review, "discovery": discovery, "voting": voting,
         "checks": {**state["checks"], "independent_review": status},
         "status": "incomplete" if status == "incomplete" else state["status"],
         "validation_status": "incomplete" if status == "incomplete" else state["validation_status"],

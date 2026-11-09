@@ -136,6 +136,9 @@ class AutomatedChecksTests(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertEqual(summary["status"], "completed")
         self.assertEqual(summary["check_gate"]["status"], "blocked")
+        self.assertEqual(summary["review_gate"]["blockers"], [
+            {"source": "automated_checks", "check": "tests", "reason": "failed"},
+        ])
         self.assertEqual(summary["checks"]["independent_review"], "not_run")
         saved = json.loads(Path(summary["report_paths"]["json"]).read_text(encoding="utf-8"))
         self.assertEqual(saved["check_results"], summary["check_results"])
@@ -221,6 +224,8 @@ class ConfiguredChecksTests(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertEqual(summary["checks"]["tests"], "not_run")
         self.assertEqual(summary["check_gate"]["status"], "blocked")
+        self.assertEqual(summary["review_gate"]["status"], "blocked")
+        self.assertEqual(summary["review_gate"]["components"]["ordinary_review"], "not_applicable")
         saved = json.loads(Path(summary["report_paths"]["json"]).read_text(encoding="utf-8"))
         self.assertEqual(saved["checks_config"], summary["checks_config"])
         self.assertEqual([step["exit_code"] for step in saved["check_results"]["build"]["steps"]], [0, 7])

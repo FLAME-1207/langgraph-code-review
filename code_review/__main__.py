@@ -126,9 +126,11 @@ def main() -> int:
                 review = snapshot["security_review"]
                 summary["security_review"] = {key: review[key] for key in fields if key in review}
                 summary["security_gate"] = snapshot["security_gate"]
+            if args.review_pipeline:
+                summary["review_gate"] = snapshot["review_gate"]
             print(json.dumps(summary, ensure_ascii=False, indent=2))
-            if any(snapshot.get(key, {}).get("status") == "blocked" for key in ("check_gate", "security_gate")):
-                return 3
+            if args.review_pipeline:
+                return 3 if snapshot["review_gate"]["status"] == "blocked" else 0
             return 0 if snapshot["status"] in {"completed", "no_changes", "no_candidates"} else 3
         elif args.graph:
             try:

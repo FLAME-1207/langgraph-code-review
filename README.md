@@ -8,9 +8,9 @@
 
 **主体架构与原文七层对应、已接受的检索/复核约定：见 [架构说明](docs/ARCHITECTURE.md)。**
 
-## 当前进度 · 阶段三自动检查与安全评审
+## 当前进度 · 阶段三统一门禁
 
-`--review-pipeline` 已实测发现到小组确认的自动衔接。Ubuntu 服务器通过 8 项自动检查定向测试和 5 项安全评审离线定向测试。安全评审的真实模型对照中，三位复核者引用固定 head 的调用方与命令执行点，确认漏洞版并阻塞，修复版通过。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
+`--review-pipeline` 已接入统一门禁，汇总同一 head 的普通复核、安全复核和自动检查，服务器定向验收待进行。此前的安全真实模型对照中，三位复核者引用固定 head 的调用方与命令执行点，确认漏洞版并阻塞，修复版通过。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
@@ -387,3 +387,19 @@ T001 的工具调用为 0 次。后续 v4 已在新的成对样例上验证实�
 ```
 
 离线测试用人工模型响应验证分支并发、固定 head 查阅、投票和阻塞路径。真实模型的漏洞组预期至少两票确认，门禁为 `blocked`。核对复核者是否引用未修改的 `main.cpp` 中传入的命令行参数。修复组预期无开放或未决候选，门禁为 `passed`。
+
+## 阶段三第 3 步 · 统一门禁
+
+`--review-pipeline` 会在相关分支完成后生成 `review_gate`。它记录固定 `head_sha`、各分支的状态和所有阻塞原因。普通复核始终参与判断，`--security-review` 启用安全复核，`--checks-profile` 或 `--checks-config` 启用构建和测试。未启用的可选分支记为 `not_required`。
+
+- 普通复核或安全复核有确认开放、未决的候选时阻塞，记录候选编号。驳回候选留在各自报告。
+- 已启用的阶段若缺失结果、版本不一致或未达到通过条件，也会阻塞。构建、测试等具体原因仍来自 `check_gate`。
+- 空差异跳过模型评审，普通和已启用的安全复核记为 `not_applicable`。显式配置的构建和测试照常执行。
+
+统一门禁控制主图的 CLI 退出码，`blocked` 返回 3，`passed` 或 `not_applicable` 返回 0。普通评审 `status` 仍表示流程执行状态，因此即使它是 `completed`，有开放候选时仍会阻塞。Gitee 合并保护和人工审批属于后续工作。
+
+```bash
+for suite in test_review_pipeline.py test_security_review.py test_automated_checks.py; do
+  .venv/bin/python -m unittest discover -s tests -p "$suite" -v || break
+done
+```
