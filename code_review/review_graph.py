@@ -18,6 +18,7 @@ from .prompts import PROMPT_VERSION, build_messages
 from .reports import write_reports
 from .tool_loop import (MAX_MODEL_CALLS, MAX_TOOL_CALLS, TOOL_INSTRUCTIONS, TOOL_PROMPT_VERSION, TOOL_SCHEMAS,
                         aggregate_usage, assistant_message, check_request_budget, execute_calls)
+from .voting import apply_panel, build_voting_graph
 
 
 class LiveState(ReviewState, total=False):
@@ -52,6 +53,17 @@ class LiveState(ReviewState, total=False):
 class ParallelState(LiveState, total=False):
     workers: Annotated[dict[str, dict], or_]
     evidence_check: dict
+
+
+class PipelineState(ParallelState, total=False):
+    report_kind: str
+    candidates: list[dict]
+    verifications: list[dict]
+    discovery: dict
+    voting: dict
+    verification_summary: dict[str, int]
+    rejected_findings: list[dict]
+    uncertain_findings: list[dict]
 
 
 def _add_worker_nodes(builder: StateGraph, client, terminal: str, with_tools: bool, focus: str = "") -> None:
@@ -130,16 +142,18 @@ def _worker_node(name: str, worker):
 # _worker_node：将工作者接入并行父图，使分支之间只共享初始材料。
 
 
-def build_review_graph(client, report_dir: Path, with_tools: bool = False, *, parallel: bool = False):
-    """构建单路或并行发现图，固定材料在父图内准备一次。"""
+def build_review_graph(client, report_dir: Path, with_tools: bool = False, *, parallel: bool = False, voting: bool = False):
+    """构建发现图或带小组复核的评审图，固定材料在父图内准备一次。"""
+    parallel = parallel or voting
     with_tools = with_tools or parallel
     prompt_version = TOOL_PROMPT_VERSION if with_tools else PROMPT_VERSION
     if parallel:
         prompt_version = PARALLEL_PROMPT_VERSION
+    finish_discovery = "vote_on_candidates" if voting else "write_report"
 
     def prepare(state: LiveState) -> dict:
         """准备固定版本材料及本轮独立结果字段。"""
-        return {
+        state_update = {
             **prepare_node(state), "review_id": report_dir.name,
             "started_at": datetime.now(timezone.utc).isoformat(), "prompt_version": prompt_version,
             "model_messages": [], "raw_response": "", "finish_reason": None,
@@ -151,6 +165,9 @@ def build_review_graph(client, report_dir: Path, with_tools: bool = False, *, pa
             "tool_attempts": 0, "model_history": [],
             "tool_schemas": TOOL_SCHEMAS if with_tools else [],
         }
+        if voting:
+            state_update["report_kind"] = "pipeline"
+        return state_update
     # prepare：准备版本证据并初始化评审记录，不清空旧运行目录中的结果。
 
     def report(state: LiveState) -> dict:
@@ -165,12 +182,17 @@ def build_review_graph(client, report_dir: Path, with_tools: bool = False, *, pa
     # after_prepare：跳过空差异的模型请求。
 
     state_schema = ParallelState if parallel else LiveState
+    if voting:
+        state_schema = PipelineState
     builder = StateGraph(state_schema, input_schema=ReviewRequest)
     builder.add_node("prepare_review", prepare)
     builder.add_node("collect_context", context_node)
     builder.add_node("write_report", report, input_schema=state_schema)
     builder.add_edge(START, "prepare_review")
-    builder.add_conditional_edges("prepare_review", after_prepare, {"collect": "collect_context", "report": "write_report"})
+    builder.add_conditional_edges("prepare_review", after_prepare, {"collect": "collect_context", "report": finish_discovery})
+    if voting:
+        builder.add_node("vote_on_candidates", partial(apply_panel, panel=build_voting_graph(client)))
+        builder.add_edge("vote_on_candidates", "write_report")
     if parallel:
         for name, focus in WORKER_FOCUS.items():
             child = StateGraph(LiveState)
@@ -183,10 +205,10 @@ def build_review_graph(client, report_dir: Path, with_tools: bool = False, *, pa
         builder.add_node("check_missing_evidence", partial(run_evidence_check, client=client))
         builder.add_node("merge_after_evidence", merge_workers)
         builder.add_conditional_edges("merge_candidates", route_after_discovery, {
-            "check": "check_missing_evidence", "report": "write_report",
+            "check": "check_missing_evidence", "report": finish_discovery,
         })
         builder.add_edge("check_missing_evidence", "merge_after_evidence")
-        builder.add_edge("merge_after_evidence", "write_report")
+        builder.add_edge("merge_after_evidence", finish_discovery)
     else:
         _add_worker_nodes(builder, client, "write_report", with_tools)
         builder.add_edge("collect_context", "review_change")

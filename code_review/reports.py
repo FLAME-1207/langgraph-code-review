@@ -24,9 +24,10 @@ def write_reports(state: dict, directory: Path) -> dict[str, str]:
     with (directory / "review.json").open("x", encoding="utf-8") as stream:
         json.dump(record, stream, ensure_ascii=False, indent=2)
     title = "并行发现报告" if "workers" in state else "单路代码评审报告"
-    verification = state.get("report_kind") == "verification"
+    pipeline = state.get("report_kind") == "pipeline"
+    verification = pipeline or state.get("report_kind") == "verification"
     if verification:
-        title = "独立复核报告"
+        title = "并行发现与投票复核报告" if pipeline else "独立复核报告"
     qualification = "复核结论和引用已记录，审批由后续流程处理。" if verification else "候选未经独立语义复核。completed 仅表示流程和程序校验完成，不表示批准合并。"
     lines = [
         f"# {title}", "", f"运行：{state['review_id']}",
@@ -51,7 +52,12 @@ def write_reports(state: dict, directory: Path) -> dict[str, str]:
     verdicts = {item["finding_id"]: item for item in state.get("verifications", [])}
     displayed = state["candidates"] if verification else state["findings"]
     if verification:
-        lines.extend([f"来源运行　{state['source_review_id']}", f"复核统计　{json.dumps(state['verification_summary'])}", ""])
+        if pipeline:
+            voting = state["voting"]
+            lines.append(f"投票规则　每条 {voting['panel_size']} 票，阈值 {voting['threshold']} 票")
+        else:
+            lines.append(f"来源运行　{state['source_review_id']}")
+        lines.extend([f"复核统计　{json.dumps(state['verification_summary'])}", ""])
     for finding in displayed:
         status = verdicts[finding["id"]]["verification_status"] if verification else "unverified"
         lines.extend([
@@ -67,13 +73,19 @@ def write_reports(state: dict, directory: Path) -> dict[str, str]:
         if verification:
             verdict = verdicts[finding["id"]]
             lines.extend([f"复核理由　{verdict['reason']}", ""])
+            for vote in verdict.get("votes", []):
+                lines.append(f"- `{vote['voter']}`　`{vote['verification_status']}`　{vote['reason']}")
+            if verdict.get("votes"):
+                lines.append("")
             for item in verdict["evidence"]:
                 lines.extend([
                     f"引用　{item['version']} {item['path']} 行 {item['start_line']}–{item['end_line']}",
                     f"提交　{item['commit_sha']}", "", "```cpp", item["quote"], "```", "",
                 ])
     if not displayed:
-        if verification:
+        if pipeline and state["status"] == "completed":
+            lines.append("发现阶段没有提交候选，复核小组未启动。")
+        elif verification and not pipeline:
             lines.append("来源报告中没有待复核候选。")
         elif state["status"] == "completed":
             lines.append("本轮模型未报告候选问题，不保证代码没有缺陷。")

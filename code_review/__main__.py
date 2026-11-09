@@ -11,7 +11,7 @@ from .context import collect_context
 
 def main() -> int:
     """解析参数，按模式收集材料或执行模型审查，输出摘要和准确退出码。"""
-    parser = argparse.ArgumentParser(description="固定版本评审；--review、--review-tools、--review-parallel 会调用真实模型")
+    parser = argparse.ArgumentParser(description="固定版本的代码评审与独立复核")
     parser.add_argument("--repo")
     parser.add_argument("--base")
     parser.add_argument("--head")
@@ -22,6 +22,7 @@ def main() -> int:
     mode.add_argument("--review", action="store_true", help="真实模型单路审查，保存报告；最多一次模型请求")
     mode.add_argument("--review-tools", action="store_true", help="按需仓库查阅，最多4次模型/6次工具调用")
     mode.add_argument("--review-parallel", action="store_true", help="两路并行发现，共用4次模型/6次工具调用上限")
+    mode.add_argument("--review-pipeline", action="store_true", help="并行发现与小组投票，最多22次模型/30次工具调用")
     mode.add_argument("--verify-report", help="从已有 review.json 独立复核候选，最多8次模型/12次工具调用")
     parser.add_argument("--finding-id", action="append", help="复核指定候选 ID，可重复此选项")
     parser.add_argument("--reports-dir", default="reports", help="模型审查模式的本地运行记录根目录")
@@ -32,7 +33,7 @@ def main() -> int:
     elif not all((args.repo, args.base, args.head, args.intent)) or args.finding_id:
         parser.error("发现模式需要 --repo、--base、--head、--intent。--finding-id 仅用于复核模式。")
     try:
-        if args.review or args.review_tools or args.review_parallel or args.verify_report:
+        if args.review or args.review_tools or args.review_parallel or args.review_pipeline or args.verify_report:
             try:
                 from .model import DeepSeekReviewer
                 from .reports import create_report_dir
@@ -51,7 +52,8 @@ def main() -> int:
                 result = graph.invoke({"source_report": args.verify_report, "repo": args.repo, "finding_ids": args.finding_id})
                 snapshot = result["snapshot"]
             else:
-                graph = build_review_graph(client, directory, with_tools=args.review_tools, parallel=args.review_parallel)
+                graph = build_review_graph(client, directory, with_tools=args.review_tools,
+                                           parallel=args.review_parallel, voting=args.review_pipeline)
                 snapshot = graph.invoke({
                     "repo": args.repo, "base": args.base, "head": args.head, "intent": args.intent,
                 })
@@ -60,7 +62,7 @@ def main() -> int:
                 "usage", "model_attempts", "model_elapsed_seconds", "findings", "validation_errors", "errors", "report_paths",
                 "tool_attempts", "context_gaps", "coverage",
             )}
-            if args.review_parallel:
+            if args.review_parallel or args.review_pipeline:
                 fields = ("status", "validation_status", "model_attempts", "tool_attempts")
                 summary["workers"] = {
                     name: {key: result[key] for key in fields}
@@ -69,10 +71,15 @@ def main() -> int:
                 if "evidence_check" in snapshot:
                     check = snapshot["evidence_check"]
                     summary["evidence_check"] = {key: check[key] for key in (*fields, "plan")}
-            if args.verify_report:
-                summary.update({key: snapshot[key] for key in ("source_review_id", "verification_summary", "rejected_findings", "uncertain_findings")})
+            if args.verify_report or args.review_pipeline:
+                fields = ("verification_summary", "rejected_findings", "uncertain_findings")
+                summary.update({key: snapshot[key] for key in fields})
+                if args.verify_report:
+                    summary["source_review_id"] = snapshot["source_review_id"]
+                else:
+                    summary.update({key: snapshot[key] for key in ("discovery", "voting")})
                 summary["verifications"] = [
-                    {key: item[key] for key in ("finding_id", "status", "verification_status", "reason", "evidence")}
+                    {key: item[key] for key in ("finding_id", "status", "verification_status", "reason", "evidence", "vote_counts") if key in item}
                     for item in snapshot["verifications"]
                 ]
             print(json.dumps(summary, ensure_ascii=False, indent=2))

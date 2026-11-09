@@ -10,7 +10,7 @@
 
 ## 当前进度 · 阶段二发现与复核
 
-单路与并行 v2 均通过跨文件调用约束对照，独立复核已确认无保护组候选并驳回有保护组的人工反例。下一步在同一次运行中串联发现与复核，再接入人工处理。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [单路基线](docs/BASELINE.md)
+单路与并行 v2 均通过跨文件调用约束对照，独立复核已确认无保护组候选并驳回有保护组的人工反例。`--review-pipeline` 已将并行发现和小组投票接进同一次运行，服务器实测待进行。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [单路基线](docs/BASELINE.md)
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
@@ -35,7 +35,7 @@
 
 需要 Git、Python 3.10 或更高版本。前两步只有标准库，无需 pip 安装或模型密钥。
 
-本节前两步仍可只用标准库运行。当前全套有 76 项测试。请在安装 `requirements.txt` 的项目虚拟环境执行全套，以覆盖图和模型相关测试。
+本节前两步仍可只用标准库运行。当前全套有 82 项测试。请在安装 `requirements.txt` 的项目虚拟环境执行全套，以覆盖图和模型相关测试。
 
 ```bash
 git clone https://gitee.com/FLAME-1207/langgraph-code-review.git
@@ -294,3 +294,26 @@ T001 的工具调用为 0 次。后续 v4 已在新的成对样例上验证实�
 复核输出包含 `confirmed`、`rejected`、`uncertain` 及理由和原文引用。每条引用附 base/head、路径、行号和程序补入的提交哈希，引用范围必须在本轮实际提供的源码中。源码存在、引文匹配和模型的语义判断分别记录。工具失败或截断会保留上下文缺口。
 
 结果保存在新的报告目录。`findings` 汇总已确认候选，`rejected_findings` 和 `uncertain_findings` 保留其余候选，`verifications` 保存每条的请求、工具轨迹、结论与错误。`source_report_sha256` 记录来源内容哈希。`completed` 表示复核流程结束，具体结果看 `verification_summary`。首版每候选运行一个复核者。
+
+## 阶段二第 5 步 · 主图与小组投票
+
+先运行 6 项离线测试。测试使用真实 Git 代码和人工模型响应。
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p test_review_pipeline.py -v
+```
+
+服务器的离线测试通过后，用已有无保护组验证真实模型端到端运行。
+
+```bash
+.venv/bin/python -m code_review \
+  --repo data/contract_repo \
+  --base plain-base \
+  --head plain-head \
+  --intent "取消内置默认标签，缺少自定义标签时返回空指针，由调用方处理缺省行为" \
+  --review-pipeline
+```
+
+主图把汇总候选直接传给复核子图。每条候选有 3 张独立票，至少 2 张有效的同向票才能确认或驳回。未达阈值的候选保留为 `uncertain`。首版按严重性优先选 2 条候选，同级沿用发现顺序。未安排投票的候选留作未决，零候选直接出报告。
+
+报告的 `candidates` 保留原候选，`findings` 收录确认结果，`rejected_findings` 与 `uncertain_findings` 保留其他候选。`verifications[].votes` 保存每张票、源码引用和工具轨迹。`discovery` 与 `voting` 分别记录两阶段开销。发现阶段最多 4 次模型请求、6 次工具调用，投票阶段最多 18 次请求、24 次工具调用，整轮上限为 22 次和 30 次。可用 `--verify-report` 从该报告单独重跑任一原候选。

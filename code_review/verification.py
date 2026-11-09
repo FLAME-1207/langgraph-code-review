@@ -59,9 +59,12 @@ def load_verification_input(state: VerificationRequest) -> dict:
     for field in ("base_sha", "head_sha"):
         if re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", report[field]) is None:
             raise InputError("复核必须使用报告中冻结的完整提交哈希。")
-    candidates = report.get("findings")
-    if not isinstance(candidates, list) or len(candidates) > MAX_FINDINGS:
-        raise InputError("发现报告的 findings 必须为至多 50 条的数组。")
+    pipeline = report.get("report_kind") == "pipeline"
+    field = "candidates" if pipeline else "findings"
+    candidate_limit = 2 * MAX_FINDINGS if pipeline else MAX_FINDINGS
+    candidates = report.get(field)
+    if not isinstance(candidates, list) or len(candidates) > candidate_limit:
+        raise InputError(f"报告的 {field} 必须为至多 {candidate_limit} 条的数组。")
     snapshot = collect_context(prepare_review(
         state.get("repo") or report["repo"], report["base_sha"], report["head_sha"], report["intent"],
     ))
@@ -98,7 +101,7 @@ def load_verification_input(state: VerificationRequest) -> dict:
 # load_verification_input：从原报告的固定提交重建材料，保留原候选 ID 与报告内容哈希。
 
 
-def verify_candidate(context: dict, finding: dict, client, model_limit: int, tool_limit: int) -> dict:
+def verify_candidate(context: dict, finding: dict, client, model_limit: int, tool_limit: int, *, focus: str = "") -> dict:
     """在独立对话和有限预算内查证一条候选。"""
     record = {
         "finding_id": finding["id"], "status": "incomplete", "verification_status": "uncertain",
@@ -110,6 +113,8 @@ def verify_candidate(context: dict, finding: dict, client, model_limit: int, too
             raise InputError("本轮复核模型请求预算已耗尽。")
         messages = build_messages(context)
         messages[0]["content"] = VERIFICATION_PROMPT + f"\n本条最多 {model_limit} 次模型请求、{tool_limit} 次工具调用。"
+        if focus:
+            messages[0]["content"] += f"\n本次复核侧重：{focus}"
         material = json.loads(messages[1]["content"])
         material["candidate"] = {field: finding[field] for field in sorted(FIELDS)}
         messages[1]["content"] = json.dumps(material, ensure_ascii=False)
