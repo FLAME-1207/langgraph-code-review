@@ -333,7 +333,33 @@ T001 的工具调用为 0 次。后续 v4 已在新的成对样例上验证实�
 
 给已有的 `--review-pipeline` 命令追加 `--checks-profile contract`，检查节点在投票后执行，证据随 `review.json` 保存。`check_gate` 单独记录构建与测试是否通过。必需检查缺失、未执行、失败、超时或提交哈希不一致都会阻塞。启用检查后，即使评审状态为 `completed`，检查门禁阻塞时 CLI 也返回 3。
 
-在服务器运行下面的 5 项定向测试，可以验收两组实际构建、编译错误、退出码、版本绑定和主图接线。
+### 检查其他仓库
+
+把项目已有的构建、测试命令写入调用者维护的 JSON 文件。每条命令用参数数组表示，各步骤在同一个固定 head 快照目录中按顺序执行。下面适用于已经配置 CMake 和 CTest 的项目。
+
+```json
+{
+  "build": [
+    ["cmake", "-S", ".", "-B", "build", "-DCMAKE_BUILD_TYPE=Release"],
+    ["cmake", "--build", "build", "--config", "Release"]
+  ],
+  "tests": [
+    ["ctest", "--test-dir", "build", "-C", "Release", "--output-on-failure", "--no-tests=error"]
+  ]
+}
+```
+
+```bash
+.venv/bin/python -m code_review \
+  --repo /path/to/local-project --head HEAD \
+  --run-checks --checks-config /path/to/project-checks.json
+```
+
+需要主图一起执行时，在 `--review-pipeline` 命令里追加 `--checks-config /path/to/project-checks.json`。多步检查的报告会记录各执行步骤。构建失败时跳过测试。报告保存配置路径和 SHA-256 指纹。
+
+检查环境需要已有的工具链和依赖。只在受信任的仓库和配置上运行，临时目录提供干净的源码快照。当前支持最多 512 个普通文件，单文件最多 2 MiB，快照共 64 MiB。配置中每阶段最多 8 条命令，单条构建和测试命令的超时分别为 120 秒和 60 秒。
+
+在服务器运行以下定向测试，可以验收成对样例、独立 C++ 仓库、退出码和主图接线。
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -p test_automated_checks.py -v

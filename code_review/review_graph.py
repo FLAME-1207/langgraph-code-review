@@ -8,7 +8,7 @@ from typing import Annotated, Any
 
 from langgraph.graph import END, START, StateGraph
 
-from .checks import CHECK_PROFILES, run_contract_checks
+from .checks import CHECK_PROFILES, CheckConfig, run_configured_checks, run_contract_checks
 from .evidence_check import route_after_discovery, run_evidence_check
 from .findings import validate_model_result
 from .git_input import InputError
@@ -66,6 +66,7 @@ class PipelineState(ParallelState, total=False):
     rejected_findings: list[dict]
     uncertain_findings: list[dict]
     checks_profile: str
+    checks_config: dict
     check_results: dict
     check_gate: dict
 
@@ -147,10 +148,12 @@ def _worker_node(name: str, worker):
 
 
 def build_review_graph(client, report_dir: Path, with_tools: bool = False, *, parallel: bool = False,
-                       voting: bool = False, checks_profile: str | None = None):
+                       voting: bool = False, checks_profile: str | None = None, checks_config: CheckConfig | None = None):
     """构建发现图或带小组复核的评审图，固定材料在父图内准备一次。"""
     if checks_profile is not None and (not voting or checks_profile not in CHECK_PROFILES):
         raise InputError("自动检查需要启用评审主图并指定支持的检查配置。")
+    if checks_config is not None and (not voting or checks_profile is not None):
+        raise InputError("自定义检查需要启用评审主图，并单独选择检查配置。")
     parallel = parallel or voting
     with_tools = with_tools or parallel
     prompt_version = TOOL_PROMPT_VERSION if with_tools else PROMPT_VERSION
@@ -199,8 +202,9 @@ def build_review_graph(client, report_dir: Path, with_tools: bool = False, *, pa
     builder.add_conditional_edges("prepare_review", after_prepare, {"collect": "collect_context", "report": finish_discovery})
     if voting:
         builder.add_node("vote_on_candidates", partial(apply_panel, panel=build_voting_graph(client)))
-        if checks_profile:
-            builder.add_node("run_automated_checks", run_contract_checks)
+        if checks_profile or checks_config is not None:
+            runner = run_contract_checks if checks_config is None else partial(run_configured_checks, config=checks_config)
+            builder.add_node("run_automated_checks", runner)
             builder.add_edge("vote_on_candidates", "run_automated_checks")
             builder.add_edge("run_automated_checks", "write_report")
         else:

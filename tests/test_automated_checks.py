@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -143,3 +144,86 @@ class AutomatedChecksTests(unittest.TestCase):
         self.assertIn("自动检查门禁　`blocked`", markdown)
         self.assertEqual(summary["model_attempts"], 3)
     # test_pipeline_reports_and_returns_blocked_check_gate：验证主图接线、报告保存和阻塞退出码。
+
+
+class ConfiguredChecksTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self._root = Path(temporary.name)
+        self._repo = self._root / "another-project"
+        self._repo.mkdir()
+        (self._repo / "src").mkdir()
+        (self._repo / "src" / "answer.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+        (self._repo / ".gitattributes").write_text("src/answer.cpp export-ignore\n", encoding="utf-8")
+        for args in (
+            ("init",),
+            ("add", "."),
+            ("-c", "user.name=Check Test", "-c", "user.email=check@example.invalid",
+             "-c", "commit.gpgsign=false", "commit", "-m", "Add a standalone C++ project"),
+        ):
+            subprocess.run(["git", "-C", str(self._repo), *args], check=True, capture_output=True)
+        self._config = self._root / "local-checks.json"
+    # setUp：准备具有独立目录结构的 Git 仓库和外部检查配置路径。
+
+    def _invoke(self, config: dict, *args: str) -> tuple[int, dict]:
+        self._config.write_text(json.dumps(config), encoding="utf-8")
+        argv = ["code_review", "--repo", str(self._repo), "--head", "HEAD", "--checks-config", str(self._config),
+                "--reports-dir", str(self._root / "reports"), *args]
+        output = io.StringIO()
+        with patch("sys.argv", argv), redirect_stdout(output), redirect_stderr(io.StringIO()):
+            code = main()
+        return code, json.loads(output.getvalue())
+    # _invoke：通过正常 CLI 提交配置，捕获运行退出码与摘要。
+
+    def test_invalid_config_does_not_start_checks(self) -> None:
+        self._config.write_text('{"build": ["g++ src/answer.cpp"], "tests": [["./answer"]]}', encoding="utf-8")
+        error = io.StringIO()
+        with patch("sys.argv", ["code_review", "--repo", str(self._repo), "--head", "HEAD",
+                                "--reports-dir", str(self._root / "reports"), "--run-checks",
+                                "--checks-config", str(self._config)]), redirect_stderr(error):
+            self.assertEqual(main(), 2)
+        self.assertIn("参数列表", error.getvalue())
+        self.assertFalse((self._root / "reports").exists())
+    # test_invalid_config_does_not_start_checks：拒绝把 shell 字符串当作参数列表，且不开始检查。
+
+    @unittest.skipUnless(shutil.which("g++"), "需要 g++")
+    def test_independent_cli_builds_and_tests_another_cpp_project(self) -> None:
+        (self._repo / "src" / "answer.cpp").write_text("#error dirty worktree\n", encoding="utf-8")
+        (self._repo / "local-only").touch()
+        config = {
+            "build": [
+                [sys.executable, "-c", "from pathlib import Path; assert not Path('local-only').exists(); Path('build').mkdir()"],
+                ["g++", "src/answer.cpp", "-o", "build/answer.exe"],
+            ],
+            "tests": [["./build/answer.exe"]],
+        }
+        code, report = self._invoke(config, "--run-checks")
+        self.assertEqual(code, 0)
+        self.assertEqual(report["head_sha"], resolve_commit(self._repo, "HEAD"))
+        self.assertEqual(report["check_gate"]["status"], "passed")
+        self.assertEqual([step["exit_code"] for step in report["check_results"]["build"]["steps"]], [0, 0])
+        self.assertEqual(report["check_results"]["tests"]["exit_code"], 0)
+        self.assertEqual(report["checks_config"]["path"], str(self._config))
+    # test_independent_cli_builds_and_tests_another_cpp_project：真实编译独立仓库并运行产物，确认只使用固定提交。
+
+    @unittest.skipIf(build_review_graph is None, "需要图依赖")
+    def test_configured_pipeline_reports_failed_second_build_step(self) -> None:
+        config = {
+            "build": [[sys.executable, "-c", "print('first step')"],
+                      [sys.executable, "-c", "raise SystemExit(7)"]],
+            "tests": [[sys.executable, "-c", "print('must not run')"]],
+        }
+        client = Mock(model_name="offline")
+        with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "OFFLINE_SECRET"}), \
+                patch("code_review.model.DeepSeekReviewer", return_value=client):
+            code, summary = self._invoke(config, "--review-pipeline", "--base", "HEAD", "--intent", "验证门禁")
+        self.assertEqual(code, 3)
+        self.assertEqual(summary["checks"]["tests"], "not_run")
+        self.assertEqual(summary["check_gate"]["status"], "blocked")
+        saved = json.loads(Path(summary["report_paths"]["json"]).read_text(encoding="utf-8"))
+        self.assertEqual(saved["checks_config"], summary["checks_config"])
+        self.assertEqual([step["exit_code"] for step in saved["check_results"]["build"]["steps"]], [0, 7])
+        self.assertIn("first step", saved["check_results"]["build"]["steps"][0]["output"])
+        client.complete.assert_not_called()
+    # test_configured_pipeline_reports_failed_second_build_step：验证主图保留中间证据并在构建失败时阻塞。
