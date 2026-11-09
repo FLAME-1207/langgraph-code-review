@@ -68,15 +68,21 @@ def resolve_commit(repo: Path, revision: str) -> str:
 # resolve_commit: 把分支、标签或提交名解析为固定的完整提交哈希。
 
 
-def prepare_review(repo: str | Path, base: str, head: str, intent: str) -> ReviewInput:
-    """校验输入，比较两个提交的树，返回后续节点所需的任务材料。"""
-    if not intent.strip():
-        raise InputError("请提供此次修改的意图。")
+def resolve_repository(repo: str | Path) -> Path:
+    """校验目录并找到 Git 仓库根目录。"""
     repo_path = Path(repo).expanduser().resolve()
     if not repo_path.is_dir():
         raise InputError(f"仓库目录不存在：{repo_path}")
     root = decode_text(run_git(repo_path, "rev-parse", "--show-toplevel")).strip()
-    repo_path = Path(root)
+    return Path(root)
+# resolve_repository：将用户指定的目录规范化为实际 Git 仓库根目录。
+
+
+def prepare_review(repo: str | Path, base: str, head: str, intent: str) -> ReviewInput:
+    """校验输入，比较两个提交的树，返回后续节点所需的任务材料。"""
+    if not intent.strip():
+        raise InputError("请提供此次修改的意图。")
+    repo_path = resolve_repository(repo)
     base_sha = resolve_commit(repo_path, base)
     head_sha = resolve_commit(repo_path, head)
     common = ["--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none"]

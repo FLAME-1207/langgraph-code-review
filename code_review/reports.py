@@ -29,6 +29,7 @@ def write_reports(state: dict, directory: Path) -> dict[str, str]:
     if verification:
         title = "并行发现与投票复核报告" if pipeline else "独立复核报告"
     qualification = "复核结论和引用已记录，审批由后续流程处理。" if verification else "候选未经独立语义复核。completed 仅表示流程和程序校验完成，不表示批准合并。"
+    execution_note = "自动检查的命令、提交和日志见 review.json。" if "check_gate" in state else "未执行编译、测试或漏洞复现。"
     lines = [
         f"# {title}", "", f"运行：{state['review_id']}",
         f"状态：{state['status']}", f"版本：{state['base_sha']} → {state['head_sha']}",
@@ -37,8 +38,16 @@ def write_reports(state: dict, directory: Path) -> dict[str, str]:
         f"模型用量：{json.dumps(state.get('usage'), ensure_ascii=False)}", "",
         f"模型尝试：{state.get('model_attempts', 0)}；工具执行：{state.get('tool_attempts', 0)}",
         qualification,
-        "未执行编译、测试或漏洞复现；详细原始响应、证据快照与错误见 review.json。", "",
+        execution_note, "详细原始响应、证据快照与错误见 review.json。", "",
     ]
+    if "check_gate" in state:
+        gate = state["check_gate"]
+        lines.extend([f"自动检查门禁　`{gate['status']}`", ""])
+        for name, result in state["check_results"].items():
+            lines.append(f"- `{name}`　`{result['status']}`，退出码 {result['exit_code']}")
+        for blocker in gate["blockers"]:
+            lines.append(f"- 阻塞项 `{blocker['check']}`　`{blocker['reason']}`")
+        lines.append("")
     for name, worker in state.get("workers", {}).items():
         lines.append(f"- `{name}`　{worker['status']}，模型 {worker['model_attempts']} 次，工具 {worker['tool_attempts']} 次")
     if state.get("workers"):

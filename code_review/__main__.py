@@ -5,8 +5,10 @@ import json
 import os
 import sys
 
-from .git_input import InputError, prepare_review
+from .checks import CHECK_PROFILES, run_contract_checks
+from .git_input import InputError, prepare_review, resolve_commit, resolve_repository
 from .context import collect_context
+from .reports import create_report_dir
 
 
 def main() -> int:
@@ -24,19 +26,38 @@ def main() -> int:
     mode.add_argument("--review-parallel", action="store_true", help="两路并行发现，共用4次模型/6次工具调用上限")
     mode.add_argument("--review-pipeline", action="store_true", help="并行发现与小组投票，最多22次模型/30次工具调用")
     mode.add_argument("--verify-report", help="从已有 review.json 独立复核候选，最多8次模型/12次工具调用")
+    mode.add_argument("--run-checks", choices=CHECK_PROFILES, help="只对 --head 执行预设检查")
+    parser.add_argument("--checks-profile", choices=CHECK_PROFILES, help="在 --review-pipeline 中执行必需检查")
     parser.add_argument("--finding-id", action="append", help="复核指定候选 ID，可重复此选项")
-    parser.add_argument("--reports-dir", default="reports", help="模型审查模式的本地运行记录根目录")
+    parser.add_argument("--reports-dir", default="reports", help="审查与检查的本地运行记录根目录")
     args = parser.parse_args()
-    if args.verify_report:
+    if args.checks_profile and not args.review_pipeline:
+        parser.error("--checks-profile 需要与 --review-pipeline 一起使用。")
+    if args.run_checks:
+        if not args.repo or not args.head or args.base is not None or args.intent is not None or args.finding_id:
+            parser.error("独立检查需要 --repo 和 --head。")
+    elif args.verify_report:
         if args.base or args.head or args.intent:
             parser.error("复核使用报告中的固定版本和修改目的，请仅用 --repo 指定仓库位置。")
     elif not all((args.repo, args.base, args.head, args.intent)) or args.finding_id:
         parser.error("发现模式需要 --repo、--base、--head、--intent。--finding-id 仅用于复核模式。")
     try:
+        if args.run_checks:
+            repo = resolve_repository(args.repo)
+            head_sha = resolve_commit(repo, args.head)
+            directory = create_report_dir(args.reports_dir)
+            path = directory / "checks.json"
+            snapshot = {"review_id": directory.name, "repo": str(repo), "head_sha": head_sha}
+            snapshot.update(run_contract_checks(snapshot))
+            snapshot["status"] = snapshot["check_gate"]["status"]
+            snapshot["report_paths"] = {"json": str(path)}
+            with path.open("x", encoding="utf-8") as stream:
+                json.dump(snapshot, stream, ensure_ascii=False, indent=2)
+            print(json.dumps(snapshot, ensure_ascii=False, indent=2))
+            return 0 if snapshot["status"] == "passed" else 3
         if args.review or args.review_tools or args.review_parallel or args.review_pipeline or args.verify_report:
             try:
                 from .model import DeepSeekReviewer
-                from .reports import create_report_dir
                 from .review_graph import build_review_graph
                 from .verification import build_verification_graph
             except ModuleNotFoundError as exc:
@@ -53,7 +74,8 @@ def main() -> int:
                 snapshot = result["snapshot"]
             else:
                 graph = build_review_graph(client, directory, with_tools=args.review_tools,
-                                           parallel=args.review_parallel, voting=args.review_pipeline)
+                                           parallel=args.review_parallel, voting=args.review_pipeline,
+                                           checks_profile=args.checks_profile)
                 snapshot = graph.invoke({
                     "repo": args.repo, "base": args.base, "head": args.head, "intent": args.intent,
                 })
@@ -82,7 +104,11 @@ def main() -> int:
                     {key: item[key] for key in ("finding_id", "status", "verification_status", "reason", "evidence", "vote_counts") if key in item}
                     for item in snapshot["verifications"]
                 ]
+            if args.checks_profile:
+                summary.update({key: snapshot[key] for key in ("checks_profile", "checks", "check_results", "check_gate")})
             print(json.dumps(summary, ensure_ascii=False, indent=2))
+            if args.checks_profile and snapshot["check_gate"]["status"] == "blocked":
+                return 3
             return 0 if snapshot["status"] in {"completed", "no_changes", "no_candidates"} else 3
         elif args.graph:
             try:

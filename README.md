@@ -8,9 +8,9 @@
 
 **主体架构与原文七层对应、已接受的检索/复核约定：见 [架构说明](docs/ARCHITECTURE.md)。**
 
-## 当前进度 · 阶段二发现与复核
+## 当前进度 · 阶段三自动检查
 
-单路与并行 v2 均通过跨文件调用约束对照，独立复核已确认无保护组候选并驳回有保护组的人工反例。`--review-pipeline` 已实测发现到小组确认的自动衔接。下一步补自动检查和独立安全评审，再接人工处理。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
+`--review-pipeline` 已实测发现到小组确认的自动衔接。固定提交的构建和测试已通过本地实测，服务器验收待进行。随后接入独立安全评审。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
@@ -35,7 +35,7 @@
 
 需要 Git、Python 3.10 或更高版本。前两步只有标准库，无需 pip 安装或模型密钥。
 
-本节前两步仍可只用标准库运行。当前全套有 82 项测试。请在安装 `requirements.txt` 的项目虚拟环境执行全套，以覆盖图和模型相关测试。
+本节前两步仍可只用标准库运行。当前全套有 87 项测试。请在安装 `requirements.txt` 的项目虚拟环境执行全套，以覆盖图和模型相关测试。实际编译用例需要 `g++` 和兼容 GNU `--wrap` 的链接器。
 
 ```bash
 git clone https://gitee.com/FLAME-1207/langgraph-code-review.git
@@ -317,3 +317,24 @@ T001 的工具调用为 0 次。后续 v4 已在新的成对样例上验证实�
 主图把汇总候选直接传给复核子图。3 名投票者使用相同标准，分别核对同一条候选的触发条件、执行路径和影响。确认需要支持证据，驳回需要能推翻候选的源码反证。证据不足时投 `uncertain`。至少 2 张有效同向票才确认或驳回，未达阈值的候选留作未决。首版按严重性优先选 2 条候选，同级沿用发现顺序。未安排投票的候选留作未决，零候选直接出报告。
 
 报告的 `candidates` 保留原候选，`findings` 收录确认结果，`rejected_findings` 与 `uncertain_findings` 保留其他候选。`verifications[].votes` 保存每张票、源码引用和工具轨迹。`discovery` 与 `voting` 分别记录两阶段开销。发现阶段最多 4 次模型请求、6 次工具调用，投票阶段最多 18 次请求、24 次工具调用，整轮上限为 22 次和 30 次。可用 `--verify-report` 从该报告单独重跑任一原候选。
+
+## 阶段三第 1 步 · 固定提交自动检查
+
+`contract` 是给受信任 C++ 样例预设的检查配置。程序从固定 head 读取 `label.cpp`、`caller.cpp`，在临时目录用 `g++` 构建项目提供的测试入口，再运行测试。测试检查正常标签和缺省标签两条路径，用 GNU 链接器的 `--wrap` 在调用 `strlen` 前捕获空指针并返回失败。
+
+使用已有的 `data/contract_repo` 对照两个提交。独立检查只需 Git、Python 和编译器。
+
+```bash
+.venv/bin/python -m code_review --repo data/contract_repo --head guarded-head --run-checks contract
+.venv/bin/python -m code_review --repo data/contract_repo --head plain-head --run-checks contract
+```
+
+有保护组预期构建和测试均通过，退出码为 0。无保护组预期构建通过、测试失败，CLI 退出码为 3，日志包含 `passed nullptr to strlen`。每次运行生成 `checks.json`，保存提交哈希、命令、退出码、耗时和日志。
+
+给已有的 `--review-pipeline` 命令追加 `--checks-profile contract`，检查节点在投票后执行，证据随 `review.json` 保存。`check_gate` 单独记录构建与测试是否通过。必需检查缺失、未执行、失败、超时或提交哈希不一致都会阻塞。启用检查后，即使评审状态为 `completed`，检查门禁阻塞时 CLI 也返回 3。
+
+在服务器运行下面的 5 项定向测试，可以验收两组实际构建、编译错误、退出码、版本绑定和主图接线。
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p test_automated_checks.py -v
+```
