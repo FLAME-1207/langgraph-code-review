@@ -18,7 +18,7 @@ from .parallel import PARALLEL_PROMPT_VERSION, WORKER_FOCUS, WORKER_RESULT_FIELD
 from .prompts import PROMPT_VERSION, build_messages
 from .reports import write_reports
 from .security import (SECURITY_MODEL_CALLS, SECURITY_PROMPT, SECURITY_TOOL_CALLS, SECURITY_TOOL_INSTRUCTIONS,
-                       run_security_review)
+                       SECURITY_VERIFICATION_PROMPT, run_security_review, vote_on_security_candidates)
 from .tool_loop import (MAX_MODEL_CALLS, MAX_TOOL_CALLS, TOOL_INSTRUCTIONS, TOOL_PROMPT_VERSION, TOOL_SCHEMAS,
                         aggregate_usage, assistant_message, check_request_budget, execute_calls)
 from .voting import apply_panel, build_voting_graph
@@ -229,8 +229,11 @@ def build_review_graph(client, report_dir: Path, with_tools: bool = False, *, pa
             _add_worker_nodes(child, client, END, with_tools=True, security=True)
             child.add_edge(START, "review_change")
             builder.add_node("security_review", partial(run_security_review, worker=child.compile()))
+            security_panel = build_voting_graph(client, system_prompt=SECURITY_VERIFICATION_PROMPT)
+            builder.add_node("vote_on_security_candidates", partial(vote_on_security_candidates, panel=security_panel))
             builder.add_edge("collect_context", "security_review")
-            builder.add_edge([pipeline_tail, "security_review"], "write_report")
+            builder.add_edge("security_review", "vote_on_security_candidates")
+            builder.add_edge([pipeline_tail, "vote_on_security_candidates"], "write_report")
         else:
             builder.add_edge(pipeline_tail, "write_report")
     if parallel:

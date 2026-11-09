@@ -31,7 +31,7 @@ def main() -> int:
     checks = parser.add_mutually_exclusive_group()
     checks.add_argument("--checks-profile", choices=CHECK_PROFILES, help="在 --review-pipeline 中执行预设检查")
     checks.add_argument("--checks-config", help="独立检查或主图使用的构建与测试 JSON")
-    parser.add_argument("--security-review", action="store_true", help="主图追加独立安全评审，最多3次模型/4次工具调用")
+    parser.add_argument("--security-review", action="store_true", help="主图追加独立安全发现和复核，最多21次模型/28次工具调用")
     parser.add_argument("--finding-id", action="append", help="复核指定候选 ID，可重复此选项")
     parser.add_argument("--reports-dir", default="reports", help="审查与检查的本地运行记录根目录")
     args = parser.parse_args()
@@ -121,7 +121,8 @@ def main() -> int:
                 summary.update({key: snapshot[key] for key in fields if key in snapshot})
             if "security_review" in snapshot:
                 fields = ("head_sha", "prompt_version", "status", "validation_status", "model_attempts", "tool_attempts",
-                          "usage", "model_elapsed_seconds", "findings", "validation_errors", "context_gaps", "errors")
+                          "usage", "model_elapsed_seconds", "findings", "rejected_findings", "uncertain_findings",
+                          "voting", "verification_summary", "validation_errors", "context_gaps", "errors")
                 review = snapshot["security_review"]
                 summary["security_review"] = {key: review[key] for key in fields if key in review}
                 summary["security_gate"] = snapshot["security_gate"]

@@ -107,14 +107,21 @@ def write_reports(state: dict, directory: Path) -> dict[str, str]:
         gate = state["security_gate"]
         lines.extend(["", "## 独立安全评审", "",
                       f"提交　`{security['head_sha']}`",
-                      f"状态　`{security['status']}`，门禁　`{gate['status']}`",
-                      f"模型 {security['model_attempts']} 次，工具 {security['tool_attempts']} 次", "",
-                      "安全候选已校验源码位置，仍需处理或人工确认。", ""])
-        for item in security["findings"]:
+                      f"发现　`{security['status']}`，复核　`{security['voting']['status']}`，门禁　`{gate['status']}`",
+                      f"发现模型 {security['model_attempts']} 次，工具 {security['tool_attempts']} 次",
+                      f"复核模型 {security['voting']['model_attempts']} 次，工具 {security['voting']['tool_attempts']} 次", ""])
+        verdicts = {record["finding_id"]: record for record in security["verifications"]}
+        for item in security["candidates"]:
+            verdict = verdicts[item["id"]]
             lines.extend([f"### {item['id']} {item['title']}", "",
                           f"位置　{item['path']}:{item['start_line']}-{item['end_line']}，严重程度　{item['severity']}",
+                          f"复核　`{verdict['verification_status']}`，{verdict['reason']}",
                           f"触发条件　{item['trigger']}", f"影响　{item['impact']}",
                           "", "```cpp", item["evidence"], "```", "", f"建议　{item['suggested_fix']}", ""])
+            for vote in verdict["votes"]:
+                lines.append(f"- `{vote['voter']}`　`{vote['verification_status']}`　{vote['reason']}")
+            if verdict["votes"]:
+                lines.append("")
         for blocker in gate["blockers"]:
             lines.append(f"- 阻塞项　`{blocker['reason']}` {blocker.get('finding_id', '')}".rstrip())
     lines.extend(["", "## 处理错误", "", json.dumps({
