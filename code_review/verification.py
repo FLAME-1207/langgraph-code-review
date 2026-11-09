@@ -101,7 +101,7 @@ def load_verification_input(state: VerificationRequest) -> dict:
 # load_verification_input：从原报告的固定提交重建材料，保留原候选 ID 与报告内容哈希。
 
 
-def verify_candidate(context: dict, finding: dict, client, model_limit: int, tool_limit: int, *, focus: str = "") -> dict:
+def verify_candidate(context: dict, finding: dict, client, model_limit: int, tool_limit: int) -> dict:
     """在独立对话和有限预算内查证一条候选。"""
     record = {
         "finding_id": finding["id"], "status": "incomplete", "verification_status": "uncertain",
@@ -113,8 +113,6 @@ def verify_candidate(context: dict, finding: dict, client, model_limit: int, too
             raise InputError("本轮复核模型请求预算已耗尽。")
         messages = build_messages(context)
         messages[0]["content"] = VERIFICATION_PROMPT + f"\n本条最多 {model_limit} 次模型请求、{tool_limit} 次工具调用。"
-        if focus:
-            messages[0]["content"] += f"\n本次复核侧重：{focus}"
         material = json.loads(messages[1]["content"])
         material["candidate"] = {field: finding[field] for field in sorted(FIELDS)}
         messages[1]["content"] = json.dumps(material, ensure_ascii=False)

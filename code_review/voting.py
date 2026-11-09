@@ -13,11 +13,7 @@ from .verification import PER_CANDIDATE_MODEL_CALLS, PER_CANDIDATE_TOOL_CALLS, v
 from .verification_output import VERIFICATION_PROMPT_VERSION
 
 
-VOTER_FOCUS = {
-    "path": "沿实际控制流和数据流核对触发路径。",
-    "counterexample": "寻找能阻止触发的保护逻辑及反例。",
-    "regression": "对照 base 与 head，核对行为差异及后果。",
-}
+VOTERS = ("voter_1", "voter_2", "voter_3")
 VOTE_THRESHOLD = 2
 MAX_PANEL_CANDIDATES = 2
 VERDICTS = ("confirmed", "rejected", "uncertain")
@@ -43,7 +39,7 @@ def dispatch_votes(state: PanelState) -> list[Send]:
     selected = sorted(state["candidates"], key=lambda item: SEVERITY_ORDER[item["severity"]])[:MAX_PANEL_CANDIDATES]
     return [
         Send("cast_vote", {"context": state["context"], "candidate": candidate, "voter": voter})
-        for candidate in selected for voter in VOTER_FOCUS
+        for candidate in selected for voter in VOTERS
     ]
 # dispatch_votes：预留有界的投票任务，每张票只接收一条候选和固定源码材料。
 
@@ -52,7 +48,7 @@ def cast_vote(state: VoteInput, *, client) -> dict:
     """为一条候选建立独立会话并复核。"""
     finding, voter = state["candidate"], state["voter"]
     record = verify_candidate(state["context"], finding, client, PER_CANDIDATE_MODEL_CALLS,
-                              PER_CANDIDATE_TOOL_CALLS, focus=VOTER_FOCUS[voter])
+                              PER_CANDIDATE_TOOL_CALLS)
     return {"ballots": {f"{finding['id']}/{voter}": {"voter": voter, **record}}}
 # cast_vote：把单次复核结论与独立工具证据保存为一张票。
 
@@ -63,7 +59,7 @@ def tally_votes(state: PanelState) -> dict:
     results = []
     for candidate in state["candidates"]:
         finding_id = candidate["id"]
-        keys = [f"{finding_id}/{voter}" for voter in VOTER_FOCUS]
+        keys = [f"{finding_id}/{voter}" for voter in VOTERS]
         votes = [ballots[key] for key in keys if key in ballots]
         counts = dict.fromkeys(VERDICTS, 0)
         for vote in votes:
@@ -76,7 +72,7 @@ def tally_votes(state: PanelState) -> dict:
                 for quote in vote["evidence"]:
                     if quote not in evidence:
                         evidence.append(quote)
-        complete = len(votes) == len(VOTER_FOCUS) and all(vote["status"] == "completed" for vote in votes)
+        complete = len(votes) == len(VOTERS) and all(vote["status"] == "completed" for vote in votes)
         reason = f"确认 {counts['confirmed']} 票，驳回 {counts['rejected']} 票，未决 {counts['uncertain']} 票。"
         if not votes:
             reason = "候选超出本轮复核小组的处理额度。"
@@ -107,7 +103,7 @@ def apply_panel(state: dict, *, panel) -> dict:
     if candidates:
         context = {key: state[key] for key in ReviewContext.__annotations__}
         context["coverage"] = "changed_files_only"
-        result = panel.invoke({"context": context, "candidates": candidates}, {"max_concurrency": len(VOTER_FOCUS)})
+        result = panel.invoke({"context": context, "candidates": candidates}, {"max_concurrency": len(VOTERS)})
         records = result["verifications"]
     votes = [vote for record in records for vote in record["votes"]]
     history = [entry for vote in votes for entry in vote["model_history"]]
@@ -117,7 +113,7 @@ def apply_panel(state: dict, *, panel) -> dict:
         status = "completed" if all(item["status"] == "completed" for item in records) else "incomplete"
     discovery = {key: state.get(key) for key in STAGE_METRICS}
     voting = {
-        "status": status, "prompt_version": VERIFICATION_PROMPT_VERSION, "panel_size": len(VOTER_FOCUS),
+        "status": status, "prompt_version": VERIFICATION_PROMPT_VERSION, "panel_size": len(VOTERS),
         "threshold": VOTE_THRESHOLD, "max_candidates": MAX_PANEL_CANDIDATES,
         "model_attempts": len(history), "tool_attempts": sum(vote["tool_attempts"] for vote in votes),
         "usage": aggregate_usage(history) if history else None,

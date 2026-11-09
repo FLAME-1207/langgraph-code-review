@@ -20,7 +20,6 @@ try:
     from code_review.parallel import WORKER_FOCUS
     from code_review.review_graph import build_review_graph
     from code_review.verification import load_verification_input
-    from code_review.voting import VOTER_FOCUS
 except ModuleNotFoundError as exc:
     if exc.name not in {"langgraph", "langchain_deepseek"}:
         raise
@@ -31,10 +30,10 @@ LABEL_EVIDENCE = {"version": "head", "path": "label.cpp", "start_line": 6, "end_
 CALLER_LOOKUP = {"id": "caller", "name": "read_code", "args": {"path": "caller.cpp"}}
 
 
-def vote_response(status: str, evidence: list | None = None) -> dict:
+def vote_response(status: str, evidence: list | None = None, *, reason: str = "离线测试判定") -> dict:
     """构造一条离线复核响应。"""
     return {**response(), "raw_response": json.dumps({
-        "verification_status": status, "reason": "离线测试判定", "evidence": evidence or [],
+        "verification_status": status, "reason": reason, "evidence": evidence or [],
     })}
 # vote_response：生成模拟模型票，不代表真实模型结论。
 
@@ -73,14 +72,14 @@ class ReviewPipelineTests(unittest.TestCase):
             self.assertEqual(material["candidate"], CANDIDATE)
             self.assertEqual(material["coverage"], "changed_files_only")
             if len(messages) == 2:
-                first_votes.wait()
-                return response(calls=[CALLER_LOOKUP])
+                ballot_index = first_votes.wait()
+                return response(calls=[{**CALLER_LOOKUP, "id": f"caller-{ballot_index}"}])
             self.assertEqual([item["role"] for item in messages], ["system", "user", "assistant", "tool"])
             excerpt = json.loads(messages[-1]["content"])
             self.assertEqual(excerpt["commit_sha"], material["head_sha"])
             line = next(item for item in excerpt["lines"] if item["line"] == 7)
             self.assertIn("std::strlen(load_label(custom))", line["text"])
-            if VOTER_FOCUS["counterexample"] in system:
+            if messages[-1]["tool_call_id"] == "caller-0":
                 return vote_response("uncertain")
             return vote_response("confirmed", [
                 {"version": "head", "path": "caller.cpp", "start_line": 7, "end_line": 7, "quote": line["text"]},
@@ -101,6 +100,8 @@ class ReviewPipelineTests(unittest.TestCase):
         self.assertEqual(record["vote_counts"], {"confirmed": 2, "rejected": 0, "uncertain": 1})
         self.assertEqual(len(record["evidence"]), 1)
         self.assertEqual(len(record["votes"]), 3)
+        initial_messages = [vote["model_history"][0]["messages"] for vote in record["votes"]]
+        self.assertEqual(initial_messages, [initial_messages[0]] * 3)
         saved = json.loads(Path(result["report_paths"]["json"]).read_text(encoding="utf-8"))
         self.assertEqual(saved["verifications"], result["verifications"])
         self.assertIn("投票规则", Path(result["report_paths"]["markdown"]).read_text(encoding="utf-8"))
@@ -131,9 +132,15 @@ class ReviewPipelineTests(unittest.TestCase):
     # test_panel_rejects_and_original_candidate_can_be_replayed：验收驳回结果及原候选独立复核入口。
 
     def test_evidence_fallback_candidate_reaches_panel(self) -> None:
-        """定向补查发现的候选也会自动进入小组。"""
+        """补查候选只有一票找到调用点时，另两票证据不足应保留未决。"""
+        first_votes = iter([
+            response(calls=[CALLER_LOOKUP]),
+            vote_response("uncertain", reason="还没有调用点证据"),
+            vote_response("uncertain", reason="只看到空指针返回，实际使用方式待查"),
+        ])
+
         def complete(messages, tools=None):
-            """初审都为空，补查检索后产出候选，三票彼此分歧。"""
+            """初审都为空，补查产出候选，只有一名复核者查证调用点。"""
             system = messages[0]["content"]
             if "本工作者的审查侧重点" in system:
                 return response()
@@ -143,24 +150,32 @@ class ReviewPipelineTests(unittest.TestCase):
                 material = json.loads(messages[1]["content"])
                 self.assertTrue(material["search_results"])
                 return response(findings=[CANDIDATE])
-            if VOTER_FOCUS["path"] in system:
-                return vote_response("confirmed", [LABEL_EVIDENCE])
-            if VOTER_FOCUS["counterexample"] in system:
-                return vote_response("rejected", [LABEL_EVIDENCE])
-            return vote_response("uncertain")
-        # complete：模拟补查候选及无多数票的三种结论。
+            if len(messages) == 2:
+                return next(first_votes)
+            excerpt = json.loads(messages[-1]["content"])
+            line = next(item for item in excerpt["lines"] if item["line"] == 7)
+            return vote_response("confirmed", [
+                {"version": "head", "path": "caller.cpp", "start_line": 7, "end_line": 7, "quote": line["text"]},
+            ])
+        # complete：模拟一票有据确认和两票因证据不足而未决。
 
         result = self._run(complete)
         self.assertEqual(result["status"], "completed")
-        self.assertEqual(result["model_attempts"], 7)
+        self.assertEqual(result["model_attempts"], 8)
         self.assertEqual(result["candidates"][0]["sources"][0]["worker"], "evidence_check")
         self.assertEqual(result["findings"], [])
         self.assertEqual(result["uncertain_findings"][0]["id"], "F0001")
-        self.assertEqual(result["verifications"][0]["vote_counts"], {"confirmed": 1, "rejected": 1, "uncertain": 1})
-    # test_evidence_fallback_candidate_reaches_panel：覆盖补查出口和无多数票的未决结果。
+        self.assertEqual(result["verifications"][0]["vote_counts"], {"confirmed": 1, "rejected": 0, "uncertain": 2})
+    # test_evidence_fallback_candidate_reaches_panel：验证两张缺少证据的票不会形成驳回多数。
 
     def test_failed_and_invalid_votes_cannot_create_majority(self) -> None:
         """服务错误与无效引文都不能计入确认阈值。"""
+        vote_results = iter([
+            vote_response("confirmed", [LABEL_EVIDENCE]),
+            ModelCallError("模拟复核服务失败"),
+            vote_response("confirmed", [{**LABEL_EVIDENCE, "quote": "不存在的代码"}]),
+        ])
+
         def complete(messages, tools):
             """让三个复核者分别返回有效票、服务错误和伪造引用。"""
             system = messages[0]["content"]
@@ -168,10 +183,10 @@ class ReviewPipelineTests(unittest.TestCase):
                 if WORKER_FOCUS["resource_contract"] in system:
                     raise ModelCallError("模拟发现分支失败")
                 return response(findings=[CANDIDATE])
-            if VOTER_FOCUS["counterexample"] in system:
-                raise ModelCallError("模拟复核服务失败")
-            excerpt = LABEL_EVIDENCE if VOTER_FOCUS["path"] in system else {**LABEL_EVIDENCE, "quote": "不存在的代码"}
-            return vote_response("confirmed", [excerpt])
+            result = next(vote_results)
+            if isinstance(result, ModelCallError):
+                raise result
+            return result
         # complete：生成部分发现失败和两张无效复核票。
 
         result = self._run(complete)
