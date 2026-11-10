@@ -147,3 +147,43 @@ class RepairTests(unittest.TestCase):
         self.assertEqual(self._repair(unexpected, "../caller.cpp")[0], 2)
         unexpected.assert_not_called()
     # test_pending_rejected_and_invalid_targets_do_not_call_model：未决、已驳回或越界路径在模型前失败。
+
+    def test_terminal_can_pause_and_then_generate_a_patch(self) -> None:
+        unexpected = Mock(side_effect=AssertionError("暂停不应调用模型"))
+        args = ("--resume-human-review", str(self._report.parent), "--interactive")
+        with patch("sys.stdin", io.StringIO("\n")) as terminal, patch.object(terminal, "isatty", return_value=True):
+            code, paused = self._invoke(unexpected, *args)
+        self.assertEqual(code, 3)
+        self.assertEqual(paused["status"], "awaiting_human")
+        unexpected.assert_not_called()
+
+        propose = Mock(return_value={**response(), "raw_response": json.dumps(EDIT)})
+        with patch("sys.stdin", io.StringIO("y\nreviewer\ncaller.cpp\n")) as terminal, \
+                patch.object(terminal, "isatty", return_value=True):
+            code, resumed = self._invoke(propose, *args)
+        self.assertEqual(code, 3)
+        self.assertEqual(resumed["status"], "completed")
+        self.assertEqual(resumed["decision"]["decisions"][0]["action"], "request_fix")
+        self.assertEqual(resumed["repair"]["status"], "patch_ready")
+        self.assertEqual(self._invoke(None, "--resume-human-review", str(self._report.parent))[1]["decision"],
+                         resumed["decision"])
+        propose.assert_called_once()
+    # test_terminal_can_pause_and_then_generate_a_patch：验证终端回车暂停，确认后持久化并生成补丁。
+
+    def test_initial_pipeline_prompts_only_in_an_interactive_terminal(self) -> None:
+        def complete(messages, tools=None):
+            if "本工作者的审查侧重点" in messages[0]["content"]:
+                return response(findings=[CANDIDATE])
+            return vote_response("confirmed", [LABEL_EVIDENCE])
+        # complete：生成一条在终端可见的开放候选。
+
+        args = ("--repo", str(self._repo), "--base", "plain-base", "--head", "plain-head",
+                "--intent", CHANGE_INTENT, "--review-pipeline", "--human-review")
+        for extra, expected in (((), "completed"), (("--non-interactive",), "awaiting_human")):
+            with self.subTest(extra=extra), patch("sys.stdin", io.StringIO("c\nreviewer\n")) as terminal, \
+                    patch.object(terminal, "isatty", return_value=True):
+                code, result = self._invoke(complete, *args, *extra)
+            self.assertEqual(code, 3)
+            self.assertEqual(result["human_review"]["status"], expected)
+            self.assertNotIn("repair", result)
+    # test_initial_pipeline_prompts_only_in_an_interactive_terminal：验证默认提示和显式保存后退出。

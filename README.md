@@ -10,7 +10,7 @@
 
 ## 当前进度 · 阶段三受控 AI 修复
 
-`--review-pipeline` 的统一门禁、SQLite 人工处理、固定提交风险审批和增量复审均已通过 Ubuntu 定向测试。受控 AI 修复通过 Ubuntu 3 项定向测试，真实模型生成补丁待验收。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
+`--review-pipeline` 的统一门禁、SQLite 人工处理、固定提交风险审批和增量复审均已通过 Ubuntu 定向测试。真实模型已生成可应用的修复补丁，后续构建与复审待验收。终端可直接选择是否尝试 AI 修复。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
@@ -413,13 +413,17 @@ done
 .venv/bin/python -m unittest discover -s tests -p test_human_review.py -v
 ```
 
-在已有的 `--review-pipeline` 命令追加 `--human-review`。机器流程写完 `review.json` 后，有开放或未决候选才启动人工子流程。人工流程把固定 head、候选和原始门禁写入本轮目录中的 `human-review.sqlite3`，在 `interrupt()` 暂停并退出。此时 `human_review.status` 为 `awaiting_human`，门禁仍为 `blocked`，退出码为 3。
+在已有的 `--review-pipeline` 命令追加 `--human-review`。机器流程写完 `review.json` 后，有开放或未决候选才启动人工子流程。人工流程把固定 head、候选和原始门禁写入本轮目录中的 `human-review.sqlite3`，在 `interrupt()` 暂停。交互终端会逐条显示候选和证据，直接询问是否尝试 AI 修复。选择 `y` 授权尝试修复，`c` 确认问题，`r` 驳回并填写理由。安全候选可确认或驳回。回车保留暂停，尚未提交的选择丢弃。
+
+非交互输入或显式设置 `--non-interactive` 时，程序保存检查点后退出。暂停时 `human_review.status` 为 `awaiting_human`，门禁仍为 `blocked`，退出码为 3。
 
 另一个进程可用下面的命令查看状态。将 `RUN_DIR` 设为机器运行输出的报告目录。
 
 ```bash
 .venv/bin/python -m code_review --resume-human-review "$RUN_DIR"
 ```
+
+要在新终端继续回答，在查询命令后追加 `--interactive`。如果选择 AI 修复，程序保存人工决定后调用模型一次。多条已选候选只为选中的一条生成本轮补丁。修复文件默认是候选位置，可输入实际的调用方路径。
 
 将查看结果里的 `review_id`、完整 `head_sha` 和候选编号填入 UTF-8 决定文件。每条待处理候选填写一条决定。下面以单条候选为例。
 
@@ -504,7 +508,7 @@ done
 
 ## 阶段三第 7 步 · 受控 AI 修复
 
-在带 `--human-review` 的主图运行中，通过人工决定把一条普通候选标为 `confirm` 或 `request_fix`。操作者选定该候选和固定 head 中已有的目标 C++ 文件。以空标签调用方为例，候选主位置可以在 `label.cpp`，修复目标可以指定为 `caller.cpp`。
+在人工处理的终端提示中选 `y` 并指定目标文件，即可尝试生成补丁。已有 `confirm` 或 `request_fix` 决定时，也可使用下面的独立入口。以空标签调用方为例，候选主位置可以在 `label.cpp`，修复目标可以指定为 `caller.cpp`。
 
 ```bash
 .venv/bin/python -m code_review --repair-report "$SOURCE_REPORT" \

@@ -14,6 +14,16 @@ from .context import collect_context
 from .reports import create_report_dir
 
 
+def _make_model_client():
+    from .model import DeepSeekReviewer
+
+    key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    if not key:
+        raise InputError("请在服务器终端设置 DEEPSEEK_API_KEY；不要把密钥发送到聊天或写进源码。")
+    return DeepSeekReviewer(key, os.environ.get("DEEPSEEK_MODEL", "deepseek-flash"))
+# _make_model_client：只在需要调用模型的操作中读取凭据和模型设置。
+
+
 def main() -> int:
     """解析参数，按模式收集材料或执行模型审查，输出摘要和准确退出码。"""
     parser = argparse.ArgumentParser(description="固定版本的代码评审与独立复核")
@@ -39,6 +49,8 @@ def main() -> int:
     checks.add_argument("--checks-config", help="独立检查或主图使用的构建与测试 JSON")
     parser.add_argument("--security-review", action="store_true", help="主图追加独立安全发现和复核，最多21次模型/28次工具调用")
     parser.add_argument("--human-review", action="store_true", help="为主图的开放和未决候选保存人工处理检查点")
+    parser.add_argument("--non-interactive", action="store_true", help="主图只保存人工处理检查点，不在终端提问")
+    parser.add_argument("--interactive", action="store_true", help="从已有的人工检查点继续终端交互")
     parser.add_argument("--decisions", help="恢复人工处理时提交的 JSON 文件，省略则只查看状态")
     parser.add_argument("--risk-policy", help="在主图启用风险审批，使用调用者提供的策略 JSON")
     parser.add_argument("--author", help="启用风险审批时提供的本地作者标识")
@@ -48,6 +60,10 @@ def main() -> int:
     parser.add_argument("--finding-id", action="append", help="复核指定候选 ID，可重复此选项")
     parser.add_argument("--reports-dir", default="reports", help="审查与检查的本地运行记录根目录")
     args = parser.parse_args()
+    if args.non_interactive and not args.human_review:
+        parser.error("--non-interactive 需要与 --human-review 一起使用。")
+    if args.interactive and (args.resume_human_review is None or args.decisions is not None or not sys.stdin.isatty()):
+        parser.error("--interactive 需要在交互终端与 --resume-human-review 一起使用。")
     if args.repair_file is not None and args.repair_report is None:
         parser.error("--repair-file 需要与 --repair-report 一起使用。")
     if args.repair_report is not None and (
@@ -94,11 +110,18 @@ def main() -> int:
         if args.human_review or args.resume_human_review is not None:
             try:
                 from .human_review import resume_human_review, start_human_review
+                from .human_terminal import interact_with_human_review
             except ModuleNotFoundError as exc:
                 raise InputError("人工处理依赖未就绪，请在项目虚拟环境中 pip install -r requirements.txt。") from exc
         if args.resume_human_review is not None:
             snapshot = resume_human_review(args.resume_human_review, args.decisions)
             directory = Path(args.resume_human_review).expanduser().resolve()
+            if args.interactive:
+                snapshot, repair = interact_with_human_review(
+                    snapshot, directory, make_client=_make_model_client, reports_root=args.reports_dir,
+                )
+                if repair is not None:
+                    snapshot["repair"] = repair
             if (directory / APPROVAL_DB).is_file():
                 snapshot["approval"] = review_approval(directory)
                 snapshot["review_gate"] = snapshot["approval"]["review_gate"]
@@ -123,7 +146,6 @@ def main() -> int:
                 or args.verify_report or args.repair_report is not None):
             try:
                 from .incremental import load_incremental_source
-                from .model import DeepSeekReviewer
                 from .review_graph import build_review_graph
                 from .verification import build_verification_graph
                 if args.repair_report is not None:
@@ -139,10 +161,7 @@ def main() -> int:
             repair_input = None
             if args.repair_report is not None:
                 repair_input = load_repair_input(args.repair_report, args.repo, args.finding_id[0], args.repair_file)
-            key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
-            if not key:
-                raise InputError("请在服务器终端设置 DEEPSEEK_API_KEY；不要把密钥发送到聊天或写进源码。")
-            client = DeepSeekReviewer(key, os.environ.get("DEEPSEEK_MODEL", "deepseek-flash"))
+            client = _make_model_client()
             directory = create_report_dir(args.reports_dir)
             print(f"运行记录目录：{directory}", file=sys.stderr, flush=True)
             if repair_input is not None:
@@ -207,13 +226,24 @@ def main() -> int:
                     {"evidence": (item["verification"] or {}).get("evidence", [])}
                     for item in incremental["issues"]
                 ]}
-            if args.human_review:
-                human = start_human_review(snapshot, directory)
-                if human is not None:
-                    summary["human_review"] = human
             if risk is not None:
                 approval_input = snapshot if source is None else {**snapshot, "changed_files": source["risk_changed_files"]}
                 summary["approval"] = start_approval(approval_input, directory, *risk)
+            human = None
+            if args.human_review:
+                human = start_human_review(snapshot, directory)
+                if human is not None:
+                    if sys.stdin.isatty() and not args.non_interactive:
+                        human, repair = interact_with_human_review(
+                            human, directory, make_client=lambda: client, reports_root=args.reports_dir,
+                        )
+                        if repair is not None:
+                            summary["repair"] = repair
+                    summary["human_review"] = human
+                    summary["review_gate"] = human["review_gate"]
+            if risk is not None:
+                if human is not None and human["status"] == "completed":
+                    summary["approval"] = review_approval(directory)
                 summary["review_gate"] = summary["approval"]["review_gate"]
             print(json.dumps(summary, ensure_ascii=False, indent=2))
             if args.review_pipeline:
