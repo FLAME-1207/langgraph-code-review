@@ -29,6 +29,7 @@ def main() -> int:
     mode.add_argument("--review-parallel", action="store_true", help="两路并行发现，共用4次模型/6次工具调用上限")
     mode.add_argument("--review-pipeline", action="store_true", help="并行发现与小组投票，最多22次模型/30次工具调用")
     mode.add_argument("--verify-report", help="从已有 review.json 独立复核候选，最多8次模型/12次工具调用")
+    mode.add_argument("--repair-report", metavar="REVIEW_JSON", help="从已完成人工处理的报告尝试生成一份修复补丁")
     mode.add_argument("--resume-human-review", metavar="RUN_DIR", help="查看或继续该运行目录的人工处理")
     mode.add_argument("--review-approval", metavar="RUN_DIR", help="查看或提交该运行目录的固定版本审批")
     mode.add_argument("--run-checks", nargs="?", const="configured", choices=(*CHECK_PROFILES, "configured"),
@@ -43,9 +44,17 @@ def main() -> int:
     parser.add_argument("--author", help="启用风险审批时提供的本地作者标识")
     parser.add_argument("--approval-file", help="审批 JSON 文件，省略则只查看状态")
     parser.add_argument("--re-review", metavar="REVIEW_JSON", help="用旧主图报告的 head 作为 base，对新提交增量复审")
+    parser.add_argument("--repair-file", help="修复目标的仓库相对路径，只允许一个已有 C++ 文件")
     parser.add_argument("--finding-id", action="append", help="复核指定候选 ID，可重复此选项")
     parser.add_argument("--reports-dir", default="reports", help="审查与检查的本地运行记录根目录")
     args = parser.parse_args()
+    if args.repair_file is not None and args.repair_report is None:
+        parser.error("--repair-file 需要与 --repair-report 一起使用。")
+    if args.repair_report is not None and (
+        not args.repair_file or len(args.finding_id or []) != 1
+        or any(value is not None for value in (args.base, args.head, args.intent))
+    ):
+        parser.error("--repair-report 需要一个 --finding-id 和 --repair-file，提交和修改目的来自报告。")
     if args.re_review is not None and (
         not args.review_pipeline or not args.head or not args.intent or args.base is not None or args.finding_id
     ):
@@ -72,7 +81,7 @@ def main() -> int:
     elif args.run_checks:
         if not args.repo or not args.head or args.base is not None or args.intent is not None or args.finding_id:
             parser.error("独立检查需要 --repo 和 --head。")
-    elif args.verify_report:
+    elif args.verify_report or args.repair_report is not None:
         if args.base or args.head or args.intent:
             parser.error("复核使用报告中的固定版本和修改目的，请仅用 --repo 指定仓库位置。")
     elif args.re_review is None and (not all((args.repo, args.base, args.head, args.intent)) or args.finding_id):
@@ -110,12 +119,15 @@ def main() -> int:
                 json.dump(snapshot, stream, ensure_ascii=False, indent=2)
             print(json.dumps(snapshot, ensure_ascii=False, indent=2))
             return 0 if snapshot["status"] == "passed" else 3
-        if args.review or args.review_tools or args.review_parallel or args.review_pipeline or args.verify_report:
+        if (args.review or args.review_tools or args.review_parallel or args.review_pipeline
+                or args.verify_report or args.repair_report is not None):
             try:
                 from .incremental import load_incremental_source
                 from .model import DeepSeekReviewer
                 from .review_graph import build_review_graph
                 from .verification import build_verification_graph
+                if args.repair_report is not None:
+                    from .repair import load_repair_input, run_repair
             except ModuleNotFoundError as exc:
                 raise InputError("模型依赖未就绪，请在项目虚拟环境中 pip install -r requirements.txt。") from exc
             source = None
@@ -124,12 +136,19 @@ def main() -> int:
                     args.re_review, args.repo, args.head, security=args.security_review,
                     checks=args.checks_profile is not None or config is not None, approval=risk is not None,
                 )
+            repair_input = None
+            if args.repair_report is not None:
+                repair_input = load_repair_input(args.repair_report, args.repo, args.finding_id[0], args.repair_file)
             key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
             if not key:
                 raise InputError("请在服务器终端设置 DEEPSEEK_API_KEY；不要把密钥发送到聊天或写进源码。")
             client = DeepSeekReviewer(key, os.environ.get("DEEPSEEK_MODEL", "deepseek-flash"))
             directory = create_report_dir(args.reports_dir)
             print(f"运行记录目录：{directory}", file=sys.stderr, flush=True)
+            if repair_input is not None:
+                result = run_repair(repair_input, client, directory)
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+                return 0 if result["status"] == "patch_ready" else 3
             if args.verify_report:
                 graph = build_verification_graph(client, directory)
                 result = graph.invoke({"source_report": args.verify_report, "repo": args.repo, "finding_ids": args.finding_id})

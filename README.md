@@ -8,9 +8,9 @@
 
 **主体架构与原文七层对应、已接受的检索/复核约定：见 [架构说明](docs/ARCHITECTURE.md)。**
 
-## 当前进度 · 阶段三增量复审
+## 当前进度 · 阶段三受控 AI 修复
 
-`--review-pipeline` 的统一门禁、SQLite 人工处理、固定提交风险审批和增量复审均已通过 Ubuntu 定向测试。真实模型复审引用新 head 的判空保护，关闭了样例中的旧问题。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
+`--review-pipeline` 的统一门禁、SQLite 人工处理、固定提交风险审批和增量复审均已通过 Ubuntu 定向测试。受控 AI 修复已接入 CLI，服务器与真实模型验收待进行。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
@@ -500,4 +500,41 @@ done
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -p test_incremental.py -v
+```
+
+## 阶段三第 7 步 · 受控 AI 修复
+
+在带 `--human-review` 的主图运行中，通过人工决定把一条普通候选标为 `confirm` 或 `request_fix`。操作者选定该候选和固定 head 中已有的目标 C++ 文件。以空标签调用方为例，候选主位置可以在 `label.cpp`，修复目标可以指定为 `caller.cpp`。
+
+```bash
+.venv/bin/python -m code_review --repair-report "$SOURCE_REPORT" \
+  --finding-id F0001 --repair-file caller.cpp
+```
+
+首版调用模型一次，允许目标文件中的一处连续原文替换。程序检查原文在固定源码中唯一命中，再在临时目录生成并实际应用补丁。成功时返回 `patch_ready`，输出新目录中的 `repair.patch` 和 `repair.json`。模型响应无效或补丁无法重放时保留失败记录，CLI 返回 3。原仓库的工作区、分支和报告保持原样。
+
+将 `PATCH` 和 `ORIGINAL_HEAD` 分别设为修复摘要中的补丁绝对路径和 `head_sha`。在独立工作区应用补丁并审阅差异。
+
+```bash
+FIX_TREE="$PWD/data/label-repair-worktree"
+git -C data/contract_repo worktree add -b repair/label-null "$FIX_TREE" "$ORIGINAL_HEAD"
+git -C "$FIX_TREE" apply --check "$PATCH"
+git -C "$FIX_TREE" apply "$PATCH"
+git -C "$FIX_TREE" diff
+```
+
+审阅后提交改动，取得新提交的完整哈希，再运行构建、测试和增量复审。以下以已有 `contract` 检查预设为例。
+
+```bash
+git -C "$FIX_TREE" add -- caller.cpp
+git -C "$FIX_TREE" commit -m "Check the label before taking its length"
+REPAIRED_HEAD=$(git -C "$FIX_TREE" rev-parse HEAD)
+.venv/bin/python -m code_review --review-pipeline --re-review "$SOURCE_REPORT" \
+  --head "$REPAIRED_HEAD" --intent "在读取标签长度前检查空值" --checks-profile contract
+```
+
+`patch_ready` 只表示补丁可重放。关闭旧问题仍以新提交的复审证据为准。原运行启用的安全评审、检查或风险审批选项须继续提供。
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p test_repair.py -v
 ```
