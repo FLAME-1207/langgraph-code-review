@@ -10,7 +10,7 @@
 
 ## 当前进度 · 阶段三增量复审
 
-`--review-pipeline` 的统一门禁、SQLite 人工处理、固定提交风险审批和增量复审均已通过 Ubuntu 定向测试。增量复审的真实模型对照待验收。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
+`--review-pipeline` 的统一门禁、SQLite 人工处理、固定提交风险审批和增量复审均已通过 Ubuntu 定向测试。真实模型复审引用新 head 的判空保护，关闭了样例中的旧问题。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
