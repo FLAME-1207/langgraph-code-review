@@ -3,9 +3,11 @@
 import argparse
 import json
 import os
+from pathlib import Path
 import sqlite3
 import sys
 
+from .approval import APPROVAL_DB, load_risk_policy, review_approval, start_approval
 from .checks import CHECK_PROFILES, load_check_config, run_configured_checks, run_contract_checks
 from .git_input import InputError, prepare_review, resolve_commit, resolve_repository
 from .context import collect_context
@@ -28,6 +30,7 @@ def main() -> int:
     mode.add_argument("--review-pipeline", action="store_true", help="并行发现与小组投票，最多22次模型/30次工具调用")
     mode.add_argument("--verify-report", help="从已有 review.json 独立复核候选，最多8次模型/12次工具调用")
     mode.add_argument("--resume-human-review", metavar="RUN_DIR", help="查看或继续该运行目录的人工处理")
+    mode.add_argument("--review-approval", metavar="RUN_DIR", help="查看或提交该运行目录的固定版本审批")
     mode.add_argument("--run-checks", nargs="?", const="configured", choices=(*CHECK_PROFILES, "configured"),
                       help="只检查 --head，可指定预设或配合 --checks-config")
     checks = parser.add_mutually_exclusive_group()
@@ -36,9 +39,16 @@ def main() -> int:
     parser.add_argument("--security-review", action="store_true", help="主图追加独立安全发现和复核，最多21次模型/28次工具调用")
     parser.add_argument("--human-review", action="store_true", help="为主图的开放和未决候选保存人工处理检查点")
     parser.add_argument("--decisions", help="恢复人工处理时提交的 JSON 文件，省略则只查看状态")
+    parser.add_argument("--risk-policy", help="在主图启用风险审批，使用调用者提供的策略 JSON")
+    parser.add_argument("--author", help="启用风险审批时提供的本地作者标识")
+    parser.add_argument("--approval-file", help="审批 JSON 文件，省略则只查看状态")
     parser.add_argument("--finding-id", action="append", help="复核指定候选 ID，可重复此选项")
     parser.add_argument("--reports-dir", default="reports", help="审查与检查的本地运行记录根目录")
     args = parser.parse_args()
+    if (args.risk_policy is None) != (args.author is None) or (args.risk_policy is not None and not args.review_pipeline):
+        parser.error("--risk-policy 和 --author 需要同时用于 --review-pipeline。")
+    if args.approval_file is not None and args.review_approval is None:
+        parser.error("--approval-file 需要与 --review-approval 一起使用。")
     if args.human_review and not args.review_pipeline:
         parser.error("--human-review 需要与 --review-pipeline 一起使用。")
     if args.decisions is not None and args.resume_human_review is None:
@@ -51,7 +61,7 @@ def main() -> int:
         parser.error("--checks-config 需要与 --run-checks 或 --review-pipeline 一起使用，且不能同时选预设。")
     if args.run_checks == "configured" and args.checks_config is None:
         parser.error("未指定预设时，--run-checks 需要 --checks-config。")
-    if args.resume_human_review is not None:
+    if args.resume_human_review is not None or args.review_approval is not None:
         if any(value is not None for value in (args.repo, args.base, args.head, args.intent, args.finding_id)):
             parser.error("恢复人工处理使用检查点中的仓库和版本。")
     elif args.run_checks:
@@ -63,6 +73,10 @@ def main() -> int:
     elif not all((args.repo, args.base, args.head, args.intent)) or args.finding_id:
         parser.error("发现模式需要 --repo、--base、--head、--intent。--finding-id 仅用于复核模式。")
     try:
+        if args.review_approval is not None:
+            approval = review_approval(args.review_approval, args.approval_file)
+            print(json.dumps(approval, ensure_ascii=False, indent=2))
+            return 3 if approval["review_gate"]["status"] == "blocked" else 0
         if args.human_review or args.resume_human_review is not None:
             try:
                 from .human_review import resume_human_review, start_human_review
@@ -70,9 +84,14 @@ def main() -> int:
                 raise InputError("人工处理依赖未就绪，请在项目虚拟环境中 pip install -r requirements.txt。") from exc
         if args.resume_human_review is not None:
             snapshot = resume_human_review(args.resume_human_review, args.decisions)
+            directory = Path(args.resume_human_review).expanduser().resolve()
+            if (directory / APPROVAL_DB).is_file():
+                snapshot["approval"] = review_approval(directory)
+                snapshot["review_gate"] = snapshot["approval"]["review_gate"]
             print(json.dumps(snapshot, ensure_ascii=False, indent=2))
             return 3 if snapshot["review_gate"]["status"] == "blocked" else 0
         config = load_check_config(args.checks_config) if args.checks_config is not None else None
+        risk = load_risk_policy(args.risk_policy, args.author) if args.risk_policy is not None else None
         if args.run_checks:
             repo = resolve_repository(args.repo)
             head_sha = resolve_commit(repo, args.head)
@@ -152,9 +171,12 @@ def main() -> int:
                 human = start_human_review(snapshot, directory)
                 if human is not None:
                     summary["human_review"] = human
+            if risk is not None:
+                summary["approval"] = start_approval(snapshot, directory, *risk)
+                summary["review_gate"] = summary["approval"]["review_gate"]
             print(json.dumps(summary, ensure_ascii=False, indent=2))
             if args.review_pipeline:
-                return 3 if snapshot["review_gate"]["status"] == "blocked" else 0
+                return 3 if summary["review_gate"]["status"] == "blocked" else 0
             return 0 if snapshot["status"] in {"completed", "no_changes", "no_candidates"} else 3
         elif args.graph:
             try:

@@ -8,9 +8,9 @@
 
 **主体架构与原文七层对应、已接受的检索/复核约定：见 [架构说明](docs/ARCHITECTURE.md)。**
 
-## 当前进度 · 阶段三人工处理
+## 当前进度 · 阶段三风险审批
 
-`--review-pipeline` 的统一门禁已通过 Ubuntu 22 项定向测试。人工处理通过 Ubuntu 3 项定向测试，包含 SQLite 检查点的跨进程恢复。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
+`--review-pipeline` 的统一门禁和 SQLite 人工处理均已通过 Ubuntu 定向测试。固定提交的风险审批已接入 CLI，服务器验收待进行。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
@@ -396,7 +396,7 @@ T001 的工具调用为 0 次。后续 v4 已在新的成对样例上验证实�
 - 已启用的阶段若缺失结果、版本不一致或未达到通过条件，也会阻塞。构建、测试等具体原因仍来自 `check_gate`。
 - 空差异跳过模型评审，普通和已启用的安全复核记为 `not_applicable`。显式配置的构建和测试照常执行。
 
-统一门禁控制主图的 CLI 退出码，`blocked` 返回 3，`passed` 或 `not_applicable` 返回 0。普通评审 `status` 仍表示流程执行状态，因此即使它是 `completed`，有开放候选时仍会阻塞。Gitee 合并保护和人工审批属于后续工作。
+统一门禁控制主图的 CLI 退出码，`blocked` 返回 3，`passed` 或 `not_applicable` 返回 0。普通评审 `status` 仍表示流程执行状态，因此即使它是 `completed`，有开放候选时仍会阻塞。Gitee 合并保护属于后续工作。
 
 ```bash
 for suite in test_review_pipeline.py test_security_review.py test_automated_checks.py; do
@@ -439,3 +439,43 @@ done
 ```
 
 `reject` 解除该候选的阻塞，`confirm` 和 `request_fix` 都保留开放阻塞。构建失败、评审阶段不完整等独立阻塞仍保留。恢复只读取检查点，跳过模型和构建，原机器报告保留。人工决定、理由、UTC 时间和更新后的门禁可用同一查看命令读取。重复提交相同决定返回已保存结果。评审人标识由本地操作者填写，平台身份验证与跨提交复审属于后续工作。
+
+## 阶段三第 5 步 · 风险分级与人工审批
+
+调用者提供仓库维护者管理的策略文件，在 `--review-pipeline` 命令中追加 `--risk-policy risk-policy.json --author maintainer`。以下策略是示例，按目标仓库的目录和人员调整。
+
+```json
+{
+  "low_risk_paths": ["examples/*"],
+  "sensitive_paths": ["src/io/*", "REVIEW.md"],
+  "high_risk_paths": ["src/auth/*"],
+  "trusted_authors": ["maintainer"],
+  "reviewers": ["alice", "bob"]
+}
+```
+
+风险根据固定提交差异中的路径确定。任一高风险路径使变更为高风险。任一敏感路径或未列为低风险的路径使变更至少为中风险。所有路径均为低风险时才归为低风险。模式区分大小写，`*` 可匹配子目录中的路径。可信作者的低、中、高风险变更分别需要 0、1、2 人。其他作者的非空变更需要 2 人。空差异无需审批。当前评审主图的变更文件范围为 C++ 文件和根目录 `REVIEW.md`。
+
+原机器报告仍保留机器门禁。启用风险审批后，CLI 的 `review_gate` 还会显示 `human_approval` 和剩余审批人数。风险分级、原策略和审批保存在本轮目录的 `approvals.sqlite3`。用以下命令查询当前门禁，其中 `RUN_DIR` 为本轮报告目录。
+
+```bash
+.venv/bin/python -m code_review --review-approval "$RUN_DIR"
+```
+
+处理完开放候选和其他机器阻塞后，名单中的每位审批人单独提交一次。下面是审批文件示例，从查询结果复制原评审编号和完整提交哈希。
+
+```json
+{
+  "review_id": "填写原评审编号",
+  "head_sha": "填写完整 head_sha",
+  "reviewer": "alice",
+  "reason": "已核对改动和验证结果"
+}
+```
+
+```bash
+.venv/bin/python -m code_review --review-approval "$RUN_DIR" --approval-file approval.json
+.venv/bin/python -m unittest discover -s tests -p test_approval.py -v
+```
+
+审批人标识按小写比较，同一人最多计一次。处理候选和批准整个提交是两个独立操作。审批与本轮评审及固定 head 绑定，新运行重新收集审批。作者与审批人身份由本地操作者填写，平台身份验证留到 PR 集成。
