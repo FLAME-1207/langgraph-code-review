@@ -42,9 +42,14 @@ def main() -> int:
     parser.add_argument("--risk-policy", help="在主图启用风险审批，使用调用者提供的策略 JSON")
     parser.add_argument("--author", help="启用风险审批时提供的本地作者标识")
     parser.add_argument("--approval-file", help="审批 JSON 文件，省略则只查看状态")
+    parser.add_argument("--re-review", metavar="REVIEW_JSON", help="用旧主图报告的 head 作为 base，对新提交增量复审")
     parser.add_argument("--finding-id", action="append", help="复核指定候选 ID，可重复此选项")
     parser.add_argument("--reports-dir", default="reports", help="审查与检查的本地运行记录根目录")
     args = parser.parse_args()
+    if args.re_review is not None and (
+        not args.review_pipeline or not args.head or not args.intent or args.base is not None or args.finding_id
+    ):
+        parser.error("--re-review 需要 --review-pipeline、--head 和 --intent，base 来自旧报告。")
     if (args.risk_policy is None) != (args.author is None) or (args.risk_policy is not None and not args.review_pipeline):
         parser.error("--risk-policy 和 --author 需要同时用于 --review-pipeline。")
     if args.approval_file is not None and args.review_approval is None:
@@ -70,7 +75,7 @@ def main() -> int:
     elif args.verify_report:
         if args.base or args.head or args.intent:
             parser.error("复核使用报告中的固定版本和修改目的，请仅用 --repo 指定仓库位置。")
-    elif not all((args.repo, args.base, args.head, args.intent)) or args.finding_id:
+    elif args.re_review is None and (not all((args.repo, args.base, args.head, args.intent)) or args.finding_id):
         parser.error("发现模式需要 --repo、--base、--head、--intent。--finding-id 仅用于复核模式。")
     try:
         if args.review_approval is not None:
@@ -107,11 +112,18 @@ def main() -> int:
             return 0 if snapshot["status"] == "passed" else 3
         if args.review or args.review_tools or args.review_parallel or args.review_pipeline or args.verify_report:
             try:
+                from .incremental import load_incremental_source
                 from .model import DeepSeekReviewer
                 from .review_graph import build_review_graph
                 from .verification import build_verification_graph
             except ModuleNotFoundError as exc:
                 raise InputError("模型依赖未就绪，请在项目虚拟环境中 pip install -r requirements.txt。") from exc
+            source = None
+            if args.re_review is not None:
+                source = load_incremental_source(
+                    args.re_review, args.repo, args.head, security=args.security_review,
+                    checks=args.checks_profile is not None or config is not None, approval=risk is not None,
+                )
             key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
             if not key:
                 raise InputError("请在服务器终端设置 DEEPSEEK_API_KEY；不要把密钥发送到聊天或写进源码。")
@@ -126,9 +138,11 @@ def main() -> int:
                 graph = build_review_graph(client, directory, with_tools=args.review_tools,
                                            parallel=args.review_parallel, voting=args.review_pipeline,
                                            checks_profile=args.checks_profile, checks_config=config,
-                                           security=args.security_review)
+                                           security=args.security_review, incremental_source=source)
+                versions = source if source is not None else {"repo": args.repo, "base_sha": args.base, "head_sha": args.head}
                 snapshot = graph.invoke({
-                    "repo": args.repo, "base": args.base, "head": args.head, "intent": args.intent,
+                    "repo": versions["repo"], "base": versions["base_sha"], "head": versions["head_sha"],
+                    "intent": args.intent,
                 })
             summary = {name: snapshot.get(name) for name in (
                 "review_id", "status", "validation_status", "finish_reason", "requested_model", "model",
@@ -167,12 +181,20 @@ def main() -> int:
                 summary["security_gate"] = snapshot["security_gate"]
             if args.review_pipeline:
                 summary["review_gate"] = snapshot["review_gate"]
+            if "incremental_review" in snapshot:
+                incremental = snapshot["incremental_review"]
+                summary["incremental_review"] = {**incremental, "issues": [
+                    {key: item[key] for key in ("issue_id", "outcome", "reason")} |
+                    {"evidence": (item["verification"] or {}).get("evidence", [])}
+                    for item in incremental["issues"]
+                ]}
             if args.human_review:
                 human = start_human_review(snapshot, directory)
                 if human is not None:
                     summary["human_review"] = human
             if risk is not None:
-                summary["approval"] = start_approval(snapshot, directory, *risk)
+                approval_input = snapshot if source is None else {**snapshot, "changed_files": source["risk_changed_files"]}
+                summary["approval"] = start_approval(approval_input, directory, *risk)
                 summary["review_gate"] = summary["approval"]["review_gate"]
             print(json.dumps(summary, ensure_ascii=False, indent=2))
             if args.review_pipeline:

@@ -46,8 +46,16 @@ def write_reports(state: dict, directory: Path) -> dict[str, str]:
         for source, status in gate["components"].items():
             lines.append(f"- `{source}`　`{status}`")
         for item in gate["blockers"]:
-            location = item.get("finding_id") or item.get("check") or item.get("phase", "")
+            location = item.get("finding_id") or item.get("issue_id") or item.get("check") or item.get("phase", "")
             lines.append(f"- 阻塞项　`{item['source']}`　`{item['reason']}` {location}".rstrip())
+        lines.append("")
+    if "incremental_review" in state:
+        incremental = state["incremental_review"]
+        lines.extend(["## 增量复审", "",
+                      f"第 {incremental['round']} 轮，来源评审　`{incremental['source_review_id']}`",
+                      f"模型 {incremental['model_attempts']} 次，工具 {incremental['tool_attempts']} 次", ""])
+        for issue in incremental["issues"]:
+            lines.append(f"- `{issue['issue_id']}`　`{issue['outcome']}`　{issue['reason']}")
         lines.append("")
     if "check_gate" in state:
         gate = state["check_gate"]

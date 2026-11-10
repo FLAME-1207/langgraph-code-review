@@ -8,9 +8,9 @@
 
 **主体架构与原文七层对应、已接受的检索/复核约定：见 [架构说明](docs/ARCHITECTURE.md)。**
 
-## 当前进度 · 阶段三风险审批
+## 当前进度 · 阶段三增量复审
 
-`--review-pipeline` 的统一门禁、SQLite 人工处理和固定提交的风险审批均已通过 Ubuntu 定向测试。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
+`--review-pipeline` 的统一门禁、SQLite 人工处理和固定提交的风险审批均已通过 Ubuntu 定向测试。增量复审已接入，服务器验收待进行。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
@@ -479,3 +479,25 @@ done
 ```
 
 审批人标识按小写比较，同一人最多计一次。处理候选和批准整个提交是两个独立操作。审批与本轮评审及固定 head 绑定，新运行重新收集审批。作者与审批人身份由本地操作者填写，平台身份验证留到 PR 集成。
+
+## 阶段三第 6 步 · 增量复审
+
+以旧主图的 `review.json` 和修复后的后继提交发起复审。下面以成对样例为例。先对 `plain-base → plain-head` 运行普通主图，将该报告路径填入 `SOURCE_REPORT`。再用 `guarded-head` 复审调用方的人工修复。
+
+```bash
+.venv/bin/python -m code_review --review-pipeline \
+  --re-review "$SOURCE_REPORT" --head guarded-head \
+  --intent "调用方在计算长度前先判空"
+```
+
+本轮 `base` 自动取旧报告的固定 head，`--repo` 可覆盖仓库位置。新的发现分支评审两次提交之间的差异。旧问题分支另行复查开放和未决的候选，并保留原问题编号。原运行目录中的人工驳回记录会排除对应候选。
+
+- `resolved` 表示复核者用新 head 中的源码反证排除了旧问题。
+- `still_present` 或 `unresolved` 继续阻塞。模型失败、预算不足、空差异或缺少新 head 引文也会保留旧问题。
+- 每轮旧问题复查最多 8 次模型请求和 12 次只读查阅，最多连续 3 轮。逐条结论和证据保存在 `incremental_review` 中。
+
+保留旧运行目录，复审时重新提供旧运行使用的安全评审、自动检查和审批选项。启用审批时，从最初 base 到最新 head 的完整差异决定风险，新的提交重新收集审批。
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p test_incremental.py -v
+```

@@ -14,6 +14,7 @@ from .findings import validate_model_result
 from .gate import evaluate_review_gate
 from .git_input import InputError
 from .graph import ReviewRequest, ReviewState, context_node, prepare_node
+from .incremental import recheck_issues
 from .model import ModelCallError
 from .parallel import PARALLEL_PROMPT_VERSION, WORKER_FOCUS, WORKER_RESULT_FIELDS, merge_workers
 from .prompts import PROMPT_VERSION, build_messages
@@ -75,6 +76,7 @@ class PipelineState(ParallelState, total=False):
     security_review: dict
     security_gate: dict
     review_gate: dict
+    incremental_review: dict
 
 
 def _add_worker_nodes(builder: StateGraph, client, terminal: str, with_tools: bool, focus: str = "",
@@ -159,7 +161,7 @@ def _worker_node(name: str, worker):
 
 def build_review_graph(client, report_dir: Path, with_tools: bool = False, *, parallel: bool = False,
                        voting: bool = False, checks_profile: str | None = None, checks_config: CheckConfig | None = None,
-                       security: bool = False):
+                       security: bool = False, incremental_source: dict | None = None):
     """构建发现图或带小组复核的评审图，固定材料在父图内准备一次。"""
     if checks_profile is not None and (not voting or checks_profile not in CHECK_PROFILES):
         raise InputError("自动检查需要启用评审主图并指定支持的检查配置。")
@@ -167,6 +169,8 @@ def build_review_graph(client, report_dir: Path, with_tools: bool = False, *, pa
         raise InputError("自定义检查需要启用评审主图，并单独选择检查配置。")
     if security and not voting:
         raise InputError("独立安全评审需要启用评审主图。")
+    if incremental_source is not None and not voting:
+        raise InputError("增量复审需要启用评审主图。")
     parallel = parallel or voting
     with_tools = with_tools or parallel
     prompt_version = TOOL_PROMPT_VERSION if with_tools else PROMPT_VERSION
@@ -241,7 +245,12 @@ def build_review_graph(client, report_dir: Path, with_tools: bool = False, *, pa
         builder.add_node("evaluate_review_gate", partial(evaluate_review_gate, require_security=security,
                                                          require_checks=checks_enabled))
         builder.add_edge(gate_inputs, "evaluate_review_gate")
-        builder.add_edge("evaluate_review_gate", "write_report")
+        if incremental_source is None:
+            builder.add_edge("evaluate_review_gate", "write_report")
+        else:
+            builder.add_node("recheck_previous_issues", partial(recheck_issues, source=incremental_source, client=client))
+            builder.add_edge("evaluate_review_gate", "recheck_previous_issues")
+            builder.add_edge("recheck_previous_issues", "write_report")
     if parallel:
         for name, focus in WORKER_FOCUS.items():
             child = StateGraph(LiveState)
