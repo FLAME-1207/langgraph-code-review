@@ -87,3 +87,9 @@
 ## 统一门禁
 
 `evaluate_review_gate` 等待普通评审、安全评审及自动检查中已启用的分支结束，核对版本并合并阻塞原因，随后写报告。普通发现和投票记录、`security_gate` 和 `check_gate` 各自保留供诊断。统一 `review_gate` 标记未启用的可选分支为 `not_required`，启用后结果缺失或版本不符时阻塞。它当前控制本地 CLI 的退出码。
+
+## 持久化人工处理
+
+`--human-review` 让 CLI 在机器主图报告完成后启动一个独立的 LangGraph 人工流程。SQLite Checkpointer 以本轮 `review_id` 作为 `thread_id`，保存固定 head、原门禁和待处理候选。人工节点用 `interrupt()` 等待决定，恢复进程先校验完整决定，再用 `Command(resume=...)` 继续。这样恢复只需要人工图和检查点。
+
+更新后的门禁和审计记录保存在检查点中，原报告保留。驳回仅解除该候选的阻塞，构建测试失败等独立阻塞照常生效。人工问题处理、风险审批和 PR 平台身份是独立事项。

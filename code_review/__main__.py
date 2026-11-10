@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import sqlite3
 import sys
 
 from .checks import CHECK_PROFILES, load_check_config, run_configured_checks, run_contract_checks
@@ -26,15 +27,22 @@ def main() -> int:
     mode.add_argument("--review-parallel", action="store_true", help="两路并行发现，共用4次模型/6次工具调用上限")
     mode.add_argument("--review-pipeline", action="store_true", help="并行发现与小组投票，最多22次模型/30次工具调用")
     mode.add_argument("--verify-report", help="从已有 review.json 独立复核候选，最多8次模型/12次工具调用")
+    mode.add_argument("--resume-human-review", metavar="RUN_DIR", help="查看或继续该运行目录的人工处理")
     mode.add_argument("--run-checks", nargs="?", const="configured", choices=(*CHECK_PROFILES, "configured"),
                       help="只检查 --head，可指定预设或配合 --checks-config")
     checks = parser.add_mutually_exclusive_group()
     checks.add_argument("--checks-profile", choices=CHECK_PROFILES, help="在 --review-pipeline 中执行预设检查")
     checks.add_argument("--checks-config", help="独立检查或主图使用的构建与测试 JSON")
     parser.add_argument("--security-review", action="store_true", help="主图追加独立安全发现和复核，最多21次模型/28次工具调用")
+    parser.add_argument("--human-review", action="store_true", help="为主图的开放和未决候选保存人工处理检查点")
+    parser.add_argument("--decisions", help="恢复人工处理时提交的 JSON 文件，省略则只查看状态")
     parser.add_argument("--finding-id", action="append", help="复核指定候选 ID，可重复此选项")
     parser.add_argument("--reports-dir", default="reports", help="审查与检查的本地运行记录根目录")
     args = parser.parse_args()
+    if args.human_review and not args.review_pipeline:
+        parser.error("--human-review 需要与 --review-pipeline 一起使用。")
+    if args.decisions is not None and args.resume_human_review is None:
+        parser.error("--decisions 需要与 --resume-human-review 一起使用。")
     if args.security_review and not args.review_pipeline:
         parser.error("--security-review 需要与 --review-pipeline 一起使用。")
     if args.checks_profile and not args.review_pipeline:
@@ -43,7 +51,10 @@ def main() -> int:
         parser.error("--checks-config 需要与 --run-checks 或 --review-pipeline 一起使用，且不能同时选预设。")
     if args.run_checks == "configured" and args.checks_config is None:
         parser.error("未指定预设时，--run-checks 需要 --checks-config。")
-    if args.run_checks:
+    if args.resume_human_review is not None:
+        if any(value is not None for value in (args.repo, args.base, args.head, args.intent, args.finding_id)):
+            parser.error("恢复人工处理使用检查点中的仓库和版本。")
+    elif args.run_checks:
         if not args.repo or not args.head or args.base is not None or args.intent is not None or args.finding_id:
             parser.error("独立检查需要 --repo 和 --head。")
     elif args.verify_report:
@@ -52,6 +63,15 @@ def main() -> int:
     elif not all((args.repo, args.base, args.head, args.intent)) or args.finding_id:
         parser.error("发现模式需要 --repo、--base、--head、--intent。--finding-id 仅用于复核模式。")
     try:
+        if args.human_review or args.resume_human_review is not None:
+            try:
+                from .human_review import resume_human_review, start_human_review
+            except ModuleNotFoundError as exc:
+                raise InputError("人工处理依赖未就绪，请在项目虚拟环境中 pip install -r requirements.txt。") from exc
+        if args.resume_human_review is not None:
+            snapshot = resume_human_review(args.resume_human_review, args.decisions)
+            print(json.dumps(snapshot, ensure_ascii=False, indent=2))
+            return 3 if snapshot["review_gate"]["status"] == "blocked" else 0
         config = load_check_config(args.checks_config) if args.checks_config is not None else None
         if args.run_checks:
             repo = resolve_repository(args.repo)
@@ -128,6 +148,10 @@ def main() -> int:
                 summary["security_gate"] = snapshot["security_gate"]
             if args.review_pipeline:
                 summary["review_gate"] = snapshot["review_gate"]
+            if args.human_review:
+                human = start_human_review(snapshot, directory)
+                if human is not None:
+                    summary["human_review"] = human
             print(json.dumps(summary, ensure_ascii=False, indent=2))
             if args.review_pipeline:
                 return 3 if snapshot["review_gate"]["status"] == "blocked" else 0
@@ -147,7 +171,7 @@ def main() -> int:
     except InputError as exc:
         print(f"评审未完成：{exc}", file=sys.stderr)
         return 2
-    except OSError as exc:
+    except (OSError, sqlite3.Error) as exc:
         print(f"本地记录读写失败：{exc}；如已调用模型，请先查看运行目录。", file=sys.stderr)
         return 2
     print(json.dumps(snapshot, ensure_ascii=False, indent=2))

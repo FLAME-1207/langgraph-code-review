@@ -8,9 +8,9 @@
 
 **主体架构与原文七层对应、已接受的检索/复核约定：见 [架构说明](docs/ARCHITECTURE.md)。**
 
-## 当前进度 · 阶段三统一门禁
+## 当前进度 · 阶段三人工处理
 
-`--review-pipeline` 已接入统一门禁，汇总同一 head 的普通复核、安全复核和自动检查。Ubuntu 服务器的 22 项定向测试全部通过。此前的安全真实模型对照中，三位复核者引用固定 head 的调用方与命令执行点，确认漏洞版并阻塞，修复版通过。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
+`--review-pipeline` 的统一门禁已通过 Ubuntu 22 项定向测试。人工处理已接入 SQLite 检查点，支持跨进程恢复，服务器验收待进行。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
@@ -403,3 +403,39 @@ for suite in test_review_pipeline.py test_security_review.py test_automated_chec
   .venv/bin/python -m unittest discover -s tests -p "$suite" -v || break
 done
 ```
+
+## 阶段三第 4 步 · 持久化人工处理
+
+安装更新后的依赖，并运行离线测试。
+
+```bash
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m unittest discover -s tests -p test_human_review.py -v
+```
+
+在已有的 `--review-pipeline` 命令追加 `--human-review`。机器流程写完 `review.json` 后，有开放或未决候选才启动人工子流程。人工流程把固定 head、候选和原始门禁写入本轮目录中的 `human-review.sqlite3`，在 `interrupt()` 暂停并退出。此时 `human_review.status` 为 `awaiting_human`，门禁仍为 `blocked`，退出码为 3。
+
+另一个进程可用下面的命令查看状态。将 `RUN_DIR` 设为机器运行输出的报告目录。
+
+```bash
+.venv/bin/python -m code_review --resume-human-review "$RUN_DIR"
+```
+
+将查看结果里的 `review_id`、完整 `head_sha` 和候选编号填入 UTF-8 决定文件。每条待处理候选填写一条决定。下面以单条候选为例。
+
+```json
+{
+  "review_id": "填写原评审编号",
+  "head_sha": "填写原评审的完整 head_sha",
+  "reviewer": "填写本地评审人标识",
+  "decisions": [
+    {"finding_id": "F0001", "action": "request_fix", "reason": "请修复边界判断并补等于上界的测试"}
+  ]
+}
+```
+
+```bash
+.venv/bin/python -m code_review --resume-human-review "$RUN_DIR" --decisions decisions.json
+```
+
+`reject` 解除该候选的阻塞，`confirm` 和 `request_fix` 都保留开放阻塞。构建失败、评审阶段不完整等独立阻塞仍保留。恢复只读取检查点，跳过模型和构建，原机器报告保留。人工决定、理由、UTC 时间和更新后的门禁可用同一查看命令读取。重复提交相同决定返回已保存结果。评审人标识由本地操作者填写，平台身份验证与跨提交复审属于后续工作。
