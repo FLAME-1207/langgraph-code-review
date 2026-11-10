@@ -10,7 +10,7 @@
 
 ## 当前进度 · 阶段三人工处理
 
-`--review-pipeline` 的统一门禁已通过 Ubuntu 22 项定向测试。人工处理已接入 SQLite 检查点，支持跨进程恢复，服务器验收待进行。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
+`--review-pipeline` 的统一门禁已通过 Ubuntu 22 项定向测试。人工处理通过 Ubuntu 3 项定向测试，包含 SQLite 检查点的跨进程恢复。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
