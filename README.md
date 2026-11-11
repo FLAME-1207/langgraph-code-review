@@ -423,7 +423,7 @@ done
 .venv/bin/python -m code_review --resume-human-review "$RUN_DIR"
 ```
 
-要在新终端继续回答，在查询命令后追加 `--interactive`。如果选择 AI 修复，程序保存人工决定后调用模型一次。选中多条待修候选时，先输入要修复的已有候选编号。本轮只生成一份补丁。`修复文件` 接受仓库内现有 C++ 文件的相对路径，回车使用方括号中的默认路径。例如候选定位在 `label.cpp`，要在调用方判空就输入 `caller.cpp`。
+要在新终端继续回答，在查询命令后追加 `--interactive`。如果选择 AI 修复，程序保存人工决定后调用模型一次，由模型根据改动意图和复核证据选择文件。选中多条待修候选时，先输入要修复的已有候选编号。本轮只生成一份补丁。
 
 将查看结果里的 `review_id`、完整 `head_sha` 和候选编号填入 UTF-8 决定文件。每条待处理候选填写一条决定。下面以单条候选为例。
 
@@ -508,14 +508,16 @@ done
 
 ## 阶段三第 7 步 · 受控 AI 修复
 
-在人工处理的终端提示中选 `y` 并指定目标文件，即可尝试生成补丁。已有 `confirm` 或 `request_fix` 决定时，也可使用下面的独立入口。以空标签调用方为例，候选主位置可以在 `label.cpp`，修复目标可以指定为 `caller.cpp`。
+在人工处理的终端提示中选 `y`，即可尝试生成补丁。已有 `confirm` 或 `request_fix` 决定时，也可使用下面的独立入口。
 
 ```bash
 .venv/bin/python -m code_review --repair-report "$SOURCE_REPORT" \
-  --finding-id F0001 --repair-file caller.cpp
+  --finding-id F0001
 ```
 
-首版调用模型一次，允许目标文件中的一处连续原文替换。程序检查原文在固定源码中唯一命中，再在临时目录生成并实际应用补丁。成功时返回 `patch_ready`，输出新目录中的 `repair.patch` 和 `repair.json`。模型响应无效或补丁无法重放时保留失败记录，CLI 返回 3。原仓库的工作区、分支和报告保持原样。
+模型从候选位置和复核所引用的 head 文件中选择一个 C++ 文件，提出一处连续原文替换。以空标签样例为例，候选位置是 `label.cpp`，复核还引用了调用方 `caller.cpp`。模型同时收到原改动意图，可以选择在调用方判空。需要手动限定文件时，可追加 `--repair-file caller.cpp`。
+
+程序校验模型选中的文件和原文在固定源码中的唯一匹配，再在临时目录生成并试应用补丁。成功时返回 `patch_ready`，其中 `target` 是选中的文件。新目录保存 `repair.patch` 和 `repair.json`。模型响应无效或补丁无法重放时保留失败记录，CLI 返回 3。
 
 将 `PATCH` 和 `ORIGINAL_HEAD` 分别设为修复摘要中的补丁绝对路径和 `head_sha`。在独立工作区应用补丁并审阅差异。
 

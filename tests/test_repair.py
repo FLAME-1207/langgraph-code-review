@@ -14,7 +14,7 @@ from code_review.__main__ import main
 from contract_fixture import CHANGE_INTENT, create_contract_demo
 from test_human_review import start_human_review
 from test_parallel_review import CANDIDATE, build_review_graph, response
-from test_review_pipeline import LABEL_EVIDENCE, vote_response
+from test_review_pipeline import CALLER_LOOKUP, LABEL_EVIDENCE, vote_response
 
 if build_review_graph is not None and start_human_review is not None:
     from code_review.incremental import PROMPT as INCREMENTAL_PROMPT
@@ -41,8 +41,12 @@ class RepairTests(unittest.TestCase):
         def complete(messages, tools=None):
             if "本工作者的审查侧重点" in messages[0]["content"]:
                 return response(findings=[CANDIDATE])
-            return vote_response("confirmed", [LABEL_EVIDENCE])
-        # complete：在普通评审中确认一个实际可定位的候选。
+            if len(messages) == 2:
+                return response(calls=[CALLER_LOOKUP])
+            return vote_response("confirmed", [LABEL_EVIDENCE, {
+                "version": "head", "path": "caller.cpp", "start_line": 7, "end_line": 7, "quote": OLD_LINE,
+            }])
+        # complete：复核候选并读取调用方，保存两处固定源码证据。
 
         code, result = self._invoke(complete, "--repo", str(self._repo), "--base", "plain-base",
                                     "--head", "plain-head", "--intent", CHANGE_INTENT,
@@ -73,9 +77,10 @@ class RepairTests(unittest.TestCase):
         self.assertEqual(code, 0 if action == "reject" else 3)
     # _decide：将指定的人工作业决定写入真实 SQLite 检查点。
 
-    def _repair(self, complete, target: str = "caller.cpp") -> tuple[int, dict]:
-        return self._invoke(complete, "--repair-report", str(self._report), "--finding-id", "F0001", "--repair-file", target)
-    # _repair：选择旧候选和未修改过的调用方作为修复目标。
+    def _repair(self, complete, target: str | None = "caller.cpp") -> tuple[int, dict]:
+        target_args = ("--repair-file", target) if target is not None else ()
+        return self._invoke(complete, "--repair-report", str(self._report), "--finding-id", "F0001", *target_args)
+    # _repair：通过显式路径或模型自动选目标修复旧候选。
 
     def test_patch_applies_and_new_commit_can_be_re_reviewed(self) -> None:
         self._decide("request_fix")
@@ -130,9 +135,12 @@ class RepairTests(unittest.TestCase):
 
     def test_invalid_model_edit_leaves_an_audit_without_patch(self) -> None:
         self._decide("confirm")
-        for invalid in ({**EDIT, "old_text": "missing"}, {**EDIT, "new_text": OLD_LINE}, {**EDIT, "path": "other.cpp"}):
-            with self.subTest(invalid=invalid):
-                code, result = self._repair(Mock(return_value={**response(), "raw_response": json.dumps(invalid)}))
+        for target, invalid in (("caller.cpp", {**EDIT, "old_text": "missing"}),
+                                ("caller.cpp", {**EDIT, "new_text": OLD_LINE}),
+                                ("caller.cpp", {**EDIT, "target": "other.cpp"}),
+                                (None, {**EDIT, "target": "other.cpp"})):
+            with self.subTest(invalid=invalid, target=target):
+                code, result = self._repair(Mock(return_value={**response(), "raw_response": json.dumps(invalid)}), target)
                 self.assertEqual(code, 3)
                 self.assertEqual(result["status"], "failed")
                 self.assertNotIn("patch", result["report_paths"])
@@ -157,14 +165,23 @@ class RepairTests(unittest.TestCase):
         self.assertEqual(paused["status"], "awaiting_human")
         unexpected.assert_not_called()
 
-        propose = Mock(return_value={**response(), "raw_response": json.dumps(EDIT)})
-        with patch("sys.stdin", io.StringIO("y\nreviewer\ncaller.cpp\n")) as terminal, \
+        def choose_caller(messages):
+            material = json.loads(messages[1]["content"])
+            self.assertEqual(material["intent"], CHANGE_INTENT)
+            self.assertEqual(set(material["files"]), {"label.cpp", "caller.cpp"})
+            self.assertIn(OLD_LINE, material["files"]["caller.cpp"])
+            return {**response(), "raw_response": json.dumps({**EDIT, "target": "caller.cpp"})}
+        # choose_caller：根据原改动意图和两处源码模拟模型选择调用方。
+
+        propose = Mock(side_effect=choose_caller)
+        with patch("sys.stdin", io.StringIO("y\nreviewer\n")) as terminal, \
                 patch.object(terminal, "isatty", return_value=True):
             code, resumed = self._invoke(propose, *args)
         self.assertEqual(code, 3)
         self.assertEqual(resumed["status"], "completed")
         self.assertEqual(resumed["decision"]["decisions"][0]["action"], "request_fix")
         self.assertEqual(resumed["repair"]["status"], "patch_ready")
+        self.assertEqual(resumed["repair"]["target"], "caller.cpp")
         self.assertEqual(self._invoke(None, "--resume-human-review", str(self._report.parent))[1]["decision"],
                          resumed["decision"])
         propose.assert_called_once()

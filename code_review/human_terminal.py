@@ -20,7 +20,7 @@ def _ask(prompt: str) -> str:
 # _ask：从终端读取选择，将提示留在标准错误以保持 JSON 输出可解析。
 
 
-def _collect_decisions(human: dict) -> tuple[dict, tuple[str, str] | None] | None:
+def _collect_decisions(human: dict) -> tuple[dict, str | None] | None:
     decisions = []
     repairs = []
     for item in human["candidates"]:
@@ -45,26 +45,23 @@ def _collect_decisions(human: dict) -> tuple[dict, tuple[str, str] | None] | Non
             action, reason = "confirm", "评审人在终端确认问题。"
         else:
             action, reason = "request_fix", "评审人在终端选择尝试 AI 修复。"
-            repairs.append(item)
+            repairs.append(finding_id)
         decisions.append({"finding_id": finding_id, "action": action, "reason": reason})
 
     default_reviewer = getuser()
     reviewer = _ask(f"评审人 [{default_reviewer}]：") or default_reviewer
-    target = None
+    selected = None
     if repairs:
         selected = repairs[0]
         if len(repairs) > 1:
-            by_id = {item["id"]: item for item in repairs}
             while True:
-                chosen = _ask(f"本轮先修复哪条 {', '.join(by_id)} [{selected['id']}]：") or selected["id"]
-                if chosen in by_id:
-                    selected = by_id[chosen]
+                chosen = _ask(f"本轮先修复哪条 {', '.join(repairs)} [{selected}]：") or selected
+                if chosen in repairs:
+                    selected = chosen
                     break
-        path = _ask(f"修复文件 [{selected['path']}]：") or selected["path"]
-        target = (selected["id"], path)
     return {"review_id": human["review_id"], "head_sha": human["head_sha"],
-            "reviewer": reviewer, "decisions": decisions}, target
-# _collect_decisions：逐条收集人工选择，并在多条待修问题中选定本轮的一份补丁。
+            "reviewer": reviewer, "decisions": decisions}, selected
+# _collect_decisions：逐条收集人工选择，并在多条待修问题中选定本轮的候选编号。
 
 
 def interact_with_human_review(human: dict, directory: Path, *, make_client, reports_root: str) -> tuple[dict, dict | None]:
@@ -80,21 +77,20 @@ def interact_with_human_review(human: dict, directory: Path, *, make_client, rep
         print("人工处理仍处于暂停状态。", file=sys.stderr)
         return human, None
 
-    decision, target = collected
+    decision, finding_id = collected
     with TemporaryDirectory(prefix="review-decision-") as temporary:
         path = Path(temporary) / "decision.json"
         path.write_text(json.dumps(decision, ensure_ascii=False), encoding="utf-8")
         human = resume_human_review(str(directory), str(path))
-    if target is None:
+    if finding_id is None:
         return human, None
     from .repair import load_repair_input, run_repair
-    finding_id, file = target
     try:
-        repair_input = load_repair_input(human["report_paths"]["json"], None, finding_id, file)
+        repair_input = load_repair_input(human["report_paths"]["json"], None, finding_id)
         client = make_client()
         repair_dir = create_report_dir(reports_root)
         print(f"修复记录目录：{repair_dir}", file=sys.stderr, flush=True)
         return human, run_repair(repair_input, client, repair_dir)
     except InputError as exc:
-        return human, {"status": "failed", "finding_id": finding_id, "target": file, "error": str(exc)}
+        return human, {"status": "failed", "finding_id": finding_id, "target": None, "error": str(exc)}
 # interact_with_human_review：复用现有检查点校验，保存人工决定后按需生成补丁。

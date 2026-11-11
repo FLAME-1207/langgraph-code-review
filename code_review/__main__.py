@@ -56,7 +56,7 @@ def main() -> int:
     parser.add_argument("--author", help="启用风险审批时提供的本地作者标识")
     parser.add_argument("--approval-file", help="审批 JSON 文件，省略则只查看状态")
     parser.add_argument("--re-review", metavar="REVIEW_JSON", help="用旧主图报告的 head 作为 base，对新提交增量复审")
-    parser.add_argument("--repair-file", help="修复目标的仓库相对路径，只允许一个已有 C++ 文件")
+    parser.add_argument("--repair-file", help="手动指定一个已有 C++ 文件的仓库相对路径，省略时由模型选择")
     parser.add_argument("--finding-id", action="append", help="复核指定候选 ID，可重复此选项")
     parser.add_argument("--reports-dir", default="reports", help="审查与检查的本地运行记录根目录")
     args = parser.parse_args()
@@ -67,10 +67,10 @@ def main() -> int:
     if args.repair_file is not None and args.repair_report is None:
         parser.error("--repair-file 需要与 --repair-report 一起使用。")
     if args.repair_report is not None and (
-        not args.repair_file or len(args.finding_id or []) != 1
+        len(args.finding_id or []) != 1
         or any(value is not None for value in (args.base, args.head, args.intent))
     ):
-        parser.error("--repair-report 需要一个 --finding-id 和 --repair-file，提交和修改目的来自报告。")
+        parser.error("--repair-report 需要一个 --finding-id，提交和修改目的来自报告。")
     if args.re_review is not None and (
         not args.review_pipeline or not args.head or not args.intent or args.base is not None or args.finding_id
     ):

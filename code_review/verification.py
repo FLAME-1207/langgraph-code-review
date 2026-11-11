@@ -40,7 +40,7 @@ class VerificationState(VerificationRequest, total=False):
     started_at: str
 
 
-def load_verification_input(state: VerificationRequest) -> dict:
+def load_verification_input(state: VerificationRequest, *, include_source_verifications: bool = False) -> dict:
     """冻结报告内容，重新读取其提交对应的源码并校验待复核候选。"""
     path = Path(state["source_report"]).expanduser().resolve()
     with path.open("rb") as stream:
@@ -91,13 +91,16 @@ def load_verification_input(state: VerificationRequest) -> dict:
     selected = state.get("finding_ids")
     if selected and (len(set(selected)) != len(selected) or not set(selected) <= ids):
         raise InputError("所选候选 ID 重复或不在发现报告中。")
-    return {
+    result = {
         "source_report": str(path), "source_report_sha256": sha256(raw).hexdigest(),
         "source_review_id": report["review_id"], "snapshot": snapshot,
         "started_at": datetime.now(timezone.utc).isoformat(),
         "candidates": [finding for finding in candidates if not selected or finding["id"] in selected],
         "verifications": [],
     }
+    if include_source_verifications:
+        result["source_verifications"] = report.get("verifications", [])
+    return result
 # load_verification_input：从原报告的固定提交重建材料，保留原候选 ID 与报告内容哈希。
 
 
