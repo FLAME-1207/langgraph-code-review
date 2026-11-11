@@ -10,7 +10,7 @@
 
 ## 当前进度 · 阶段三受控 AI 修复
 
-`--review-pipeline` 的统一门禁、SQLite 人工处理、固定提交风险审批和增量复审均已通过 Ubuntu 定向测试。真实模型已生成可应用的修复补丁，后续构建与复审待验收。终端可直接选择是否尝试 AI 修复。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
+`--review-pipeline` 的统一门禁、SQLite 人工处理、固定提交风险审批和增量复审均已通过 Ubuntu 定向测试。真实模型生成的修复补丁已应用并提交，新提交通过构建、测试和增量复审。终端交互入口待 Ubuntu 验收。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
