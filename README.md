@@ -632,14 +632,14 @@ git pull --ff-only
   --reports-dir reports/gitee-live-webhook
 ```
 
-已有公网 HTTPS 入口时，转发 `/webhooks/gitee` 到 `127.0.0.1:8765`。也可在 Ubuntu 的另一个终端运行 Cloudflare Quick Tunnel。该地址随隧道进程启动，适用于临时测试。以下是 Ubuntu `amd64` 或 `arm64` 的下载与启动命令，文件保存在样例目录中。[Cloudflare Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) · [官方发布文件](https://github.com/cloudflare/cloudflared/releases/tag/2026.10.7)
+已有公网 HTTPS 入口时，转发 `/webhooks/gitee` 到 `127.0.0.1:8765`。也可在 Ubuntu 的另一个终端运行 Cloudflare Quick Tunnel。该地址随隧道进程启动，适用于临时测试。以下命令从 Cloudflare 软件源下载 Ubuntu `amd64` 或 `arm64` 的压缩包，解包到样例目录后直接运行。[Cloudflare Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) · [Cloudflare 软件源](https://pkg.cloudflare.com/)
 
 ```bash
 cd /home/py/langgraph-code-review
-curl -fL -o data/cloudflared \
-  "https://github.com/cloudflare/cloudflared/releases/download/2026.10.7/cloudflared-linux-$(dpkg --print-architecture)" \
-  && chmod +x data/cloudflared \
-  && ./data/cloudflared tunnel --url http://127.0.0.1:8765
+curl -fL -o data/cloudflared.deb \
+  "https://pkg.cloudflare.com/cloudflared/pool/main/c/cloudflared/cloudflared_2026.10.7_$(dpkg --print-architecture).deb" \
+  && dpkg-deb -x data/cloudflared.deb data/cloudflared-pkg \
+  && ./data/cloudflared-pkg/usr/bin/cloudflared tunnel --url http://127.0.0.1:8765
 ```
 
 将生成的 `https://…trycloudflare.com` 加上 `/webhooks/gitee`，填到 Gitee 仓库 **管理 → WebHooks**。选择 **Pull Request**，密码填写 `GITEE_WEBHOOK_PASSWORD` 对应的值。保持服务和隧道终端运行。Gitee 的测试按钮可确认入口连通，真实评审由接下来的 PR 操作触发。[Gitee WebHook 文档](https://help.gitee.com/webhook/how-to-add-webhook/)
