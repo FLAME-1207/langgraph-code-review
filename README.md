@@ -558,7 +558,7 @@ git -C data/contract_repo push "$GITEE_REPO" \
   plain-head:refs/heads/codex/pr-contract-fix
 ```
 
-在 Gitee 从 `codex/pr-contract-fix` 向 `codex/pr-contract-base` 创建 PR。描述可填「取消内置默认标签，缺少自定义标签时返回空指针，由调用方处理缺省行为」。把 `PR_NUMBER` 设为页面上的编号，在已设置 `DEEPSEEK_API_KEY` 的终端运行。
+推送后，在 Gitee 仓库的 Pull Requests 页面点击新建。源分支选 `codex/pr-contract-fix`，目标分支选 `codex/pr-contract-base`，描述可填「取消内置默认标签，缺少自定义标签时返回空指针，由调用方处理缺省行为」。点击创建后，从 PR 详情页的 `/pulls/编号` 取得实际编号，并保持 PR 打开以便第二轮复审。若 API 返回 `Pull Request not found`，先在该仓库的 PR 列表确认已经创建。把 `PR_NUMBER` 设为实际编号，在已设置 `DEEPSEEK_API_KEY` 的终端运行。
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -p test_gitee_pr.py -v
