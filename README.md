@@ -10,7 +10,7 @@
 
 ## 当前进度 · 阶段四 Gitee PR 评审
 
-Gitee 测试 PR #1 的两轮真实评审均已验收。首次评审确认缺陷并阻塞，推送修复后增量复审关闭旧候选，契约测试和统一门禁通过。Ubuntu 的 Webhook 定向测试与 PR #1 重复投递均已通过，后台评审报告和评论预览待核对。[Webhook 验收](#阶段四第-2-步--gitee-webhook-与评论回写) · [项目路线图](docs/ROADMAP.md)
+Gitee 测试 PR #1 的两轮真实评审均已验收。首次评审确认缺陷并阻塞，推送修复后增量复审关闭旧候选，契约测试和统一门禁通过。Ubuntu 的 Webhook 本机回放已验证去重、真实后台评审和评论预览。下一步验收 Gitee 评论发布与平台投递。[Webhook 验收](#阶段四第-2-步--gitee-webhook-与评论回写) · [项目路线图](docs/ROADMAP.md)
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
@@ -618,4 +618,4 @@ PY
 
 接收真实 Gitee 请求时，让已有 HTTPS 入口将 `/webhooks/gitee` 转发至本机 `127.0.0.1:8765`。在仓库 **管理 → WebHooks** 添加该 HTTPS URL，设置同一个密码并选择 **Pull Request**。在受信任的测试分支新建 PR、再推送修复，观察任务分别生成首次评审和增量复审。对带本机构建配置的服务，自动检查只执行同仓库提交。跨 Fork 的自动构建交给隔离 CI。[Gitee WebHook 文档](https://help.gitee.com/webhook/how-to-add-webhook/)
 
-要发布真实评论，在启动终端设置有 PR 评论权限的 `GITEE_TOKEN`，并追加 `--publish-comments`。用尚未处理的 PR 版本测试。服务复核当前 PR 版本后发布绑定提交的本地门禁摘要，任务状态为 `published` 时会记录评论编号。[Gitee API](https://gitee.com/api/v5/swagger)
+要发布真实评论，在启动终端设置有 PR 评论权限的 `GITEE_TOKEN`，并追加 `--publish-comments`。可先用 `--reports-dir reports/gitee-comment-check` 单独验收，将尚未发布评论的 PR #1 版本再投递两次。服务复核当前 PR 版本后发布一条绑定提交的本地门禁摘要，任务状态为 `published` 时会记录评论编号。[Gitee API](https://gitee.com/api/v5/swagger)
