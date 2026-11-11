@@ -40,6 +40,10 @@ def write_reports(state: dict, directory: Path) -> dict[str, str]:
         qualification,
         execution_note, "详细原始响应、证据快照与错误见 review.json。", "",
     ]
+    if "gitee_pr" in state:
+        pr = state["gitee_pr"]
+        lines.extend([f"Gitee PR　[#{pr['number']}]({pr['url']})",
+                      f"目标提交　`{pr['target_sha']}`，共同祖先　`{pr['merge_base_sha']}`", ""])
     if "review_gate" in state:
         gate = state["review_gate"]
         lines.extend([f"统一门禁　`{gate['status']}`", ""])

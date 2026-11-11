@@ -26,7 +26,7 @@ class ReviewInput(TypedDict):
 
 
 def run_git(repo: Path, *args: str, allow_no_matches: bool = False) -> bytes:
-    """执行只读 Git 命令，限制等待时间，并拒绝超出范围的输出。"""
+    """执行 Git 命令，限制等待时间，并拒绝超出范围的输出。"""
     env = os.environ.copy()
     # 防止父进程中的仓库覆盖配置使 --repo 指向另一个仓库。
     for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
@@ -46,7 +46,7 @@ def run_git(repo: Path, *args: str, allow_no_matches: bool = False) -> bytes:
     if len(result.stdout) > MAX_OUTPUT_BYTES:
         raise InputError("Git 输出超过 2 MiB；请缩小此次评审范围。")
     return result.stdout
-# run_git: 执行只读 Git 命令，限制等待时间，并拒绝超出范围的输出。
+# run_git：执行 Git 命令，限制等待时间，并拒绝超出范围的输出。
 
 
 def decode_text(data: bytes) -> str:

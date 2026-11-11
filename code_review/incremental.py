@@ -8,6 +8,7 @@ import re
 from .approval import APPROVAL_DB
 from .context import read_committed_text
 from .findings import FIELDS, candidate_errors, reject_constant, unique_object
+from .gitee_pr import GiteePullRequest
 from .git_input import InputError, prepare_review, resolve_commit, resolve_repository, run_git
 from .tool_loop import aggregate_usage
 from .verification import (MAX_VERIFICATION_MODEL_CALLS, MAX_VERIFICATION_TOOL_CALLS,
@@ -32,7 +33,7 @@ def _frozen_sha(value: object) -> str:
 
 
 def load_incremental_source(report_path: str, repo_path: str | None, new_head: str, *,
-                            security: bool, checks: bool, approval: bool) -> dict:
+                            security: bool, checks: bool, approval: bool, gitee_pr: GiteePullRequest | None = None) -> dict:
     """校验旧报告、版本关系和本轮必需阶段。"""
     path = Path(report_path).expanduser().resolve()
     with path.open("rb") as stream:
@@ -49,6 +50,15 @@ def load_incremental_source(report_path: str, repo_path: str | None, new_head: s
     if not isinstance(source_id, str) or not source_id or not isinstance(repo_name, str) or not repo_name:
         raise InputError("旧报告缺少评审编号或仓库路径。")
     old_head = _frozen_sha(report.get("head_sha"))
+    if gitee_pr is not None:
+        old_pr = report.get("gitee_pr")
+        if (not isinstance(old_pr, dict) or old_pr.get("head_sha") != old_head
+                or not isinstance(old_pr.get("repository"), str)
+                or old_pr["repository"].casefold() != gitee_pr["repository"].casefold()
+                or type(old_pr.get("number")) is not int or old_pr["number"] != gitee_pr["number"]):
+            raise InputError("Gitee 增量复审需要同一个 PR 的旧评审报告。")
+        if any(old_pr.get(key) != gitee_pr[key] for key in ("target_ref", "merge_base_sha")):
+            raise InputError("Gitee PR 的目标分支或共同祖先已改变，请从完整 PR 差异重新评审。")
     gate = report.get("review_gate")
     if not isinstance(gate, dict) or gate.get("head_sha") != old_head or not isinstance(gate.get("blockers"), list):
         raise InputError("旧报告缺少同一 head 的机器门禁。")
@@ -60,6 +70,8 @@ def load_incremental_source(report_path: str, repo_path: str | None, new_head: s
         raise InputError("旧运行启用了审批，本轮需重新提供风险策略和作者。")
     repo = resolve_repository(repo_name)
     head = resolve_commit(repo, new_head)
+    if gitee_pr is not None and head != gitee_pr["head_sha"]:
+        raise InputError("新提交与 Gitee PR 的固定 head 不一致。")
     if head == old_head or old_head.encode() not in run_git(repo, "merge-base", "--all", old_head, head,
                                                            allow_no_matches=True).splitlines():
         raise InputError("新 head 必须是旧报告 head 之后的不同提交。")
@@ -71,6 +83,8 @@ def load_incremental_source(report_path: str, repo_path: str | None, new_head: s
     if not 1 <= round_number <= MAX_ROUNDS:
         raise InputError(f"已达到 {MAX_ROUNDS} 轮增量复审上限，请转人工处理。")
     root_base = _frozen_sha(previous.get("root_base_sha", report.get("base_sha")))
+    if gitee_pr is not None and root_base != gitee_pr["merge_base_sha"]:
+        raise InputError("旧报告的评审起点与 PR 共同祖先不一致。")
     issues = _load_issues(report, path, repo, old_head)
     risk_paths = prepare_review(repo, root_base, head, "确定整个变更的风险范围")["changed_files"] if approval else []
     return {"source_report": str(path), "source_report_sha256": sha256(raw).hexdigest(),

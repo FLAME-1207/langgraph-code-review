@@ -8,9 +8,9 @@
 
 **主体架构与原文七层对应、已接受的检索/复核约定：见 [架构说明](docs/ARCHITECTURE.md)。**
 
-## 当前进度 · 阶段三受控 AI 修复
+## 当前进度 · 阶段四 Gitee PR 评审
 
-`--review-pipeline` 的统一门禁、SQLite 人工处理、固定提交风险审批和增量复审均已通过 Ubuntu 定向测试。模型自动选择调用方并生成补丁，人工应用和提交后通过构建、契约测试及真实模型增量复审。旧问题 `F0001` 已关闭，统一门禁通过。下一步自动串联补丁应用、提交和复审，再接入 PR／CI 与自动合并。[跨文件调用约束对照](docs/CROSS_FILE_EVAL.md) · [项目路线图](docs/ROADMAP.md)
+受控 AI 修复已在 Ubuntu 通过构建、契约测试和增量复审。现在可以按 Gitee PR 编号启动评审，再用同一 PR 的新提交复查旧问题。真实 Gitee API 与 Git 引用读取已验证，项目测试 PR 的两轮真实模型评审待验收。[Gitee PR 验收](#阶段四第-1-步--gitee-pr-评审与复审) · [项目路线图](docs/ROADMAP.md)
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
@@ -544,3 +544,35 @@ REPAIRED_HEAD=$(git -C "$FIX_TREE" rev-parse HEAD)
 ```bash
 .venv/bin/python -m unittest discover -s tests -p test_repair.py -v
 ```
+
+## 阶段四第 1 步 · Gitee PR 评审与复审
+
+`--gitee-pr` 从 `--repo` 的 Gitee `origin` 确定仓库，读取指定 PR 的目标提交、源提交和描述。程序按需获取本地缺少的 Git 对象，从两个提交的共同祖先到 PR 源提交生成首次评审差异。报告保存 PR 编号、目标提交、共同祖先和评审 head。PR 描述为空时使用标题，也可以用 `--intent` 指定修改目的。公开 PR 可直接读取。私有 PR 的 API 凭据使用 `GITEE_TOKEN`，Git 获取对象沿用 `origin` 的凭据配置。
+
+用已有 `data/contract_repo` 创建一个测试 PR。若尚无样例，先运行 `.venv/bin/python contract_fixture.py`。在项目仓库的终端运行以下命令，将样例提交推到两个测试分支。
+
+```bash
+GITEE_REPO=https://gitee.com/FLAME-1207/langgraph-code-review.git
+git -C data/contract_repo push "$GITEE_REPO" \
+  plain-base:refs/heads/codex/pr-contract-base \
+  plain-head:refs/heads/codex/pr-contract-fix
+```
+
+在 Gitee 从 `codex/pr-contract-fix` 向 `codex/pr-contract-base` 创建 PR。描述可填「取消内置默认标签，缺少自定义标签时返回空指针，由调用方处理缺省行为」。把 `PR_NUMBER` 设为页面上的编号，在已设置 `DEEPSEEK_API_KEY` 的终端运行。
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p test_gitee_pr.py -v
+.venv/bin/python -m code_review --repo . --review-pipeline \
+  --gitee-pr "$PR_NUMBER" --checks-profile contract
+```
+
+首次报告中核对 `gitee_pr.head_sha`、契约测试失败和开放候选。门禁阻塞时 CLI 返回 `3`，报告仍可用于复审。保存本轮 `review.json` 路径为 `SOURCE_REPORT`，然后推送样例的判空修复并用同一个 PR 编号复审。
+
+```bash
+git -C data/contract_repo push "$GITEE_REPO" guarded-head:refs/heads/codex/pr-contract-fix
+.venv/bin/python -m code_review --repo . --review-pipeline \
+  --gitee-pr "$PR_NUMBER" --re-review "$SOURCE_REPORT" \
+  --intent "调用方判空后再计算标签长度，缺少标签时返回 0" --checks-profile contract
+```
+
+复审要求旧报告来自同一个 PR，目标分支和共同祖先一致，且当前 head 是旧 head 的后继提交。核对旧候选的 `resolved` 和新 head 引文，以及同一提交的构建、测试和统一门禁。当前入口由终端触发，报告保存到本地。

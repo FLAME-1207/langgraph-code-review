@@ -31,6 +31,7 @@ def main() -> int:
     parser.add_argument("--base")
     parser.add_argument("--head")
     parser.add_argument("--intent", help="作者本次修改的目的，不是审查指令")
+    parser.add_argument("--gitee-pr", type=int, metavar="NUMBER", help="根据 --repo 的 Gitee origin 读取 PR 提交和描述")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--with-context", action="store_true", help="直接调用函数补充源码和规则")
     mode.add_argument("--graph", action="store_true", help="由 LangGraph 调度输入准备和上下文收集")
@@ -71,10 +72,15 @@ def main() -> int:
         or any(value is not None for value in (args.base, args.head, args.intent))
     ):
         parser.error("--repair-report 需要一个 --finding-id，提交和修改目的来自报告。")
-    if args.re_review is not None and (
+    if args.gitee_pr is not None and (
+        args.gitee_pr <= 0 or not args.review_pipeline or not args.repo
+        or args.base is not None or args.head is not None or args.finding_id
+    ):
+        parser.error("--gitee-pr 需要正整数、--repo 和 --review-pipeline，版本由 PR 决定。")
+    if args.re_review is not None and args.gitee_pr is None and (
         not args.review_pipeline or not args.head or not args.intent or args.base is not None or args.finding_id
     ):
-        parser.error("--re-review 需要 --review-pipeline、--head 和 --intent，base 来自旧报告。")
+        parser.error("--re-review 需要 --review-pipeline 和 --gitee-pr，或显式提供 --head 和 --intent。")
     if (args.risk_policy is None) != (args.author is None) or (args.risk_policy is not None and not args.review_pipeline):
         parser.error("--risk-policy 和 --author 需要同时用于 --review-pipeline。")
     if args.approval_file is not None and args.review_approval is None:
@@ -100,7 +106,9 @@ def main() -> int:
     elif args.verify_report or args.repair_report is not None:
         if args.base or args.head or args.intent:
             parser.error("复核使用报告中的固定版本和修改目的，请仅用 --repo 指定仓库位置。")
-    elif args.re_review is None and (not all((args.repo, args.base, args.head, args.intent)) or args.finding_id):
+    elif args.gitee_pr is None and args.re_review is None and (
+        not all((args.repo, args.base, args.head, args.intent)) or args.finding_id
+    ):
         parser.error("发现模式需要 --repo、--base、--head、--intent。--finding-id 仅用于复核模式。")
     try:
         if args.review_approval is not None:
@@ -152,11 +160,18 @@ def main() -> int:
                     from .repair import load_repair_input, run_repair
             except ModuleNotFoundError as exc:
                 raise InputError("模型依赖未就绪，请在项目虚拟环境中 pip install -r requirements.txt。") from exc
+            pr = None
+            repo, base, head, intent = args.repo, args.base, args.head, args.intent
+            if args.gitee_pr is not None:
+                from .gitee_pr import load_gitee_pr
+
+                repo, pr, intent = load_gitee_pr(repo, args.gitee_pr, intent)
+                base, head = pr["merge_base_sha"], pr["head_sha"]
             source = None
             if args.re_review is not None:
                 source = load_incremental_source(
-                    args.re_review, args.repo, args.head, security=args.security_review,
-                    checks=args.checks_profile is not None or config is not None, approval=risk is not None,
+                    args.re_review, repo, head, security=args.security_review,
+                    checks=args.checks_profile is not None or config is not None, approval=risk is not None, gitee_pr=pr,
                 )
             repair_input = None
             if args.repair_report is not None:
@@ -176,11 +191,11 @@ def main() -> int:
                 graph = build_review_graph(client, directory, with_tools=args.review_tools,
                                            parallel=args.review_parallel, voting=args.review_pipeline,
                                            checks_profile=args.checks_profile, checks_config=config,
-                                           security=args.security_review, incremental_source=source)
-                versions = source if source is not None else {"repo": args.repo, "base_sha": args.base, "head_sha": args.head}
+                                           security=args.security_review, incremental_source=source, gitee_pr=pr)
+                versions = source if source is not None else {"repo": repo, "base_sha": base, "head_sha": head}
                 snapshot = graph.invoke({
                     "repo": versions["repo"], "base": versions["base_sha"], "head": versions["head_sha"],
-                    "intent": args.intent,
+                    "intent": intent,
                 })
             summary = {name: snapshot.get(name) for name in (
                 "review_id", "status", "validation_status", "finish_reason", "requested_model", "model",
@@ -219,6 +234,8 @@ def main() -> int:
                 summary["security_gate"] = snapshot["security_gate"]
             if args.review_pipeline:
                 summary["review_gate"] = snapshot["review_gate"]
+            if "gitee_pr" in snapshot:
+                summary["gitee_pr"] = snapshot["gitee_pr"]
             if "incremental_review" in snapshot:
                 incremental = snapshot["incremental_review"]
                 summary["incremental_review"] = {**incremental, "issues": [

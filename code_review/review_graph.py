@@ -12,6 +12,7 @@ from .checks import CHECK_PROFILES, CheckConfig, run_configured_checks, run_cont
 from .evidence_check import route_after_discovery, run_evidence_check
 from .findings import validate_model_result
 from .gate import evaluate_review_gate
+from .gitee_pr import GiteePullRequest
 from .git_input import InputError
 from .graph import ReviewRequest, ReviewState, context_node, prepare_node
 from .incremental import recheck_issues
@@ -62,6 +63,7 @@ class ParallelState(LiveState, total=False):
 
 class PipelineState(ParallelState, total=False):
     report_kind: str
+    gitee_pr: GiteePullRequest
     candidates: list[dict]
     verifications: list[dict]
     discovery: dict
@@ -161,7 +163,8 @@ def _worker_node(name: str, worker):
 
 def build_review_graph(client, report_dir: Path, with_tools: bool = False, *, parallel: bool = False,
                        voting: bool = False, checks_profile: str | None = None, checks_config: CheckConfig | None = None,
-                       security: bool = False, incremental_source: dict | None = None):
+                       security: bool = False, incremental_source: dict | None = None,
+                       gitee_pr: GiteePullRequest | None = None):
     """构建发现图或带小组复核的评审图，固定材料在父图内准备一次。"""
     if checks_profile is not None and (not voting or checks_profile not in CHECK_PROFILES):
         raise InputError("自动检查需要启用评审主图并指定支持的检查配置。")
@@ -194,6 +197,8 @@ def build_review_graph(client, report_dir: Path, with_tools: bool = False, *, pa
         }
         if voting:
             state_update["report_kind"] = "pipeline"
+            if gitee_pr is not None:
+                state_update["gitee_pr"] = gitee_pr
         return state_update
     # prepare：准备版本证据并初始化评审记录，不清空旧运行目录中的结果。
 
