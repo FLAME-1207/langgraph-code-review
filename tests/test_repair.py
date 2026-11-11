@@ -46,7 +46,7 @@ class RepairTests(unittest.TestCase):
 
         code, result = self._invoke(complete, "--repo", str(self._repo), "--base", "plain-base",
                                     "--head", "plain-head", "--intent", CHANGE_INTENT,
-                                    "--review-pipeline", "--human-review")
+                                    "--review-pipeline", "--human-review", "--non-interactive")
         self.assertEqual(code, 3)
         self._human = result["human_review"]
         self._report = Path(result["report_paths"]["json"])

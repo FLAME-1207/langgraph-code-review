@@ -79,7 +79,7 @@ class ApprovalTests(unittest.TestCase):
         # complete：注入通过或包含开放候选的机器结果。
 
         client = Mock(model_name="offline", complete=Mock(side_effect=complete))
-        flags = ["--human-review"] if candidate else []
+        flags = ["--human-review", "--non-interactive"] if candidate else []
         with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "offline"}), \
                 patch("code_review.model.DeepSeekReviewer", return_value=client):
             return self._invoke("--repo", str(self._repo), "--base", "plain-base", "--head", head,

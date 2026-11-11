@@ -54,7 +54,8 @@ class HumanReviewTests(unittest.TestCase):
         client = Mock(model_name="offline", complete=Mock(side_effect=complete))
         output = io.StringIO()
         args = ["code_review", "--repo", str(repo), "--base", "plain-base", "--head", "plain-head",
-                "--intent", CHANGE_INTENT, "--review-pipeline", "--human-review", "--reports-dir", str(self._root)]
+                "--intent", CHANGE_INTENT, "--review-pipeline", "--human-review",
+                "--non-interactive", "--reports-dir", str(self._root)]
         with patch("sys.argv", args), redirect_stdout(output), redirect_stderr(io.StringIO()), \
                 patch.dict("os.environ", {"DEEPSEEK_API_KEY": "offline"}), \
                 patch("code_review.model.DeepSeekReviewer", return_value=client):
