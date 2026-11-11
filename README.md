@@ -10,7 +10,7 @@
 
 ## 当前进度 · 阶段四 Gitee PR 评审
 
-受控 AI 修复已在 Ubuntu 通过构建、契约测试和增量复审。Gitee 测试 PR #1 的两轮真实评审均已验收。首次评审确认缺陷并阻塞，推送判空修复后，增量复审关闭两条旧候选，契约测试和统一门禁均通过。下一步接入 PR 事件触发和结果回写。[Gitee PR 验收](#阶段四第-1-步--gitee-pr-评审与复审) · [项目路线图](docs/ROADMAP.md)
+Gitee 测试 PR #1 的两轮真实评审均已验收。首次评审确认缺陷并阻塞，推送修复后增量复审关闭旧候选，契约测试和统一门禁通过。Gitee Webhook 接收、后台评审和评论回写已实现并通过本地测试，待 Ubuntu 验收。[Webhook 验收](#阶段四第-2-步--gitee-webhook-与评论回写) · [项目路线图](docs/ROADMAP.md)
 
 当前已实现：本地仓库校验、固定 base/head 完整提交哈希、读取两棵提交树之间的差异、列出变更文件、生成输入 JSON。工作区与暂存区的未提交修改不参与比较。
 
@@ -576,3 +576,46 @@ git -C data/contract_repo push "$GITEE_REPO" guarded-head:refs/heads/codex/pr-co
 ```
 
 复审要求旧报告来自同一个 PR，目标分支和共同祖先一致，且当前 head 是旧 head 的后继提交。核对旧候选的 `resolved` 和新 head 引文，以及同一提交的构建、测试和统一门禁。当前入口由终端触发，报告保存到本地。
+
+## 阶段四第 2 步 · Gitee Webhook 与评论回写
+
+在 Ubuntu 终端运行定向测试，然后启动服务。启动前沿用已设置的 `DEEPSEEK_API_KEY`，输入一个用于此 WebHook 的密码。这里的 `contract` 用于受信任的同仓库 C++ 样例。
+
+```bash
+cd /home/py/langgraph-code-review
+.venv/bin/python -m unittest discover -s tests -p test_gitee_webhook.py -v
+
+read -rsp 'Gitee WebHook 密码: ' GITEE_WEBHOOK_PASSWORD
+echo
+export GITEE_WEBHOOK_PASSWORD
+.venv/bin/python -m code_review.gitee_webhook --repo . --checks-profile contract
+```
+
+保留服务终端。在第二个 Ubuntu 终端，可读取仍处于打开状态的 PR #1 并在本机重放一次更新事件。输入同一个 WebHook 密码。下面的两次投递应返回相同的 `job_id`，服务终端只生成一份报告。
+
+```bash
+cd /home/py/langgraph-code-review
+.venv/bin/python - <<'PY'
+from getpass import getpass
+import json
+from urllib.request import Request, urlopen
+
+api = "https://gitee.com/api/v5/repos/FLAME-1207/langgraph-code-review/pulls/1"
+with urlopen(Request(api, headers={"Accept": "application/json"}), timeout=15) as response:
+    pr = json.load(response)
+event = {"hook_name": "pull_request", "action": "update", "pull_request": pr,
+         "password": getpass("Gitee WebHook 密码: ")}
+data = json.dumps(event).encode("utf-8")
+for _ in range(2):
+    request = Request("http://127.0.0.1:8765/webhooks/gitee", data=data,
+                      headers={"Content-Type": "application/json"})
+    with urlopen(request, timeout=10) as response:
+        print(response.status, response.read().decode("utf-8"))
+PY
+```
+
+任务保存在 `reports/gitee-webhook/jobs.sqlite3`。评审完成时服务终端显示 `reviewed` 和 `review.json` 路径，同目录的 `pr-comment.md` 是评论预览。新提交若承接同一 PR 的兼容报告，后台会自动采用增量复审。过期或已关闭的 PR 记录为 `superseded`。运行中断时保留任务状态和已有文件，核对已有报告后再处理。发布请求失败记录为 `publish_failed`，原事件重发仍返回原任务，可在 PR 页面核对实际发布情况。
+
+接收真实 Gitee 请求时，让已有 HTTPS 入口将 `/webhooks/gitee` 转发至本机 `127.0.0.1:8765`。在仓库 **管理 → WebHooks** 添加该 HTTPS URL，设置同一个密码并选择 **Pull Request**。在受信任的测试分支新建 PR、再推送修复，观察任务分别生成首次评审和增量复审。对带本机构建配置的服务，自动检查只执行同仓库提交。跨 Fork 的自动构建交给隔离 CI。[Gitee WebHook 文档](https://help.gitee.com/webhook/how-to-add-webhook/)
+
+要发布真实评论，在启动终端设置有 PR 评论权限的 `GITEE_TOKEN`，并追加 `--publish-comments`。用尚未处理的 PR 版本测试。服务复核当前 PR 版本后发布绑定提交的本地门禁摘要，任务状态为 `published` 时会记录评论编号。[Gitee API](https://gitee.com/api/v5/swagger)

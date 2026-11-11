@@ -28,14 +28,23 @@ class GiteePullRequest(TypedDict):
     target_sha: str
     head_sha: str
     merge_base_sha: str
+    state: str | None
+    head_repository: str | None
 
 
-def _read_pr(repository: str, number: int) -> dict:
-    """读取固定 Gitee API 的 PR 详情，错误中只保留状态信息。"""
-    url = f"https://gitee.com/api/v5/repos/{repository}/pulls/{number}"
-    request = Request(url, headers={"Accept": "application/json", "User-Agent": "langgraph-code-review"})
+def _request_pr_api(path: str, comment: str | None = None) -> dict:
+    """访问固定 Gitee PR API，错误中只保留状态信息。"""
+    url = f"https://gitee.com/api/v5/repos/{path}"
     token = os.environ.get("GITEE_TOKEN", "").strip()
-    if token:
+    headers = {"Accept": "application/json", "User-Agent": "langgraph-code-review"}
+    data = None
+    if comment is not None:
+        if not token:
+            raise InputError("发布 PR 评论需要 GITEE_TOKEN。")
+        headers["Content-Type"] = "application/json"
+        data = json.dumps({"body": comment, "access_token": token}, ensure_ascii=False).encode("utf-8")
+    request = Request(url, data=data, headers=headers)
+    if token and comment is None:
         request.add_unredirected_header("Authorization", f"token {token}")
     try:
         with urlopen(request, timeout=15) as response:
@@ -53,10 +62,27 @@ def _read_pr(repository: str, number: int) -> dict:
         payload = json.loads(raw)
     except (ValueError, RecursionError) as exc:
         raise InputError("Gitee PR 响应不是有效的 JSON。") from exc
-    if not isinstance(payload, dict) or type(payload.get("number")) is not int or payload["number"] != number:
+    if not isinstance(payload, dict):
+        raise InputError("Gitee PR API 返回的响应结构无效。")
+    return payload
+# _request_pr_api：读取详情或发布评论，限制响应大小并避免在报告中保存令牌。
+
+
+def _read_pr(repository: str, number: int) -> dict:
+    payload = _request_pr_api(f"{repository}/pulls/{number}")
+    if type(payload.get("number")) is not int or payload["number"] != number:
         raise InputError("Gitee 返回的 PR 编号与请求不一致。")
     return payload
-# _read_pr：从 Gitee 读取 PR 元数据，限制响应大小并避免在报告中保存令牌。
+# _read_pr：从 Gitee 读取并校验指定编号的 PR 元数据。
+
+
+def post_pr_comment(pr: GiteePullRequest, body: str) -> int:
+    payload = _request_pr_api(f"{pr['repository']}/pulls/{pr['number']}/comments", body)
+    comment_id = payload.get("id")
+    if type(comment_id) is not int or comment_id <= 0:
+        raise InputError("Gitee 未返回有效的评论编号，请在 PR 页面核对发布状态。")
+    return comment_id
+# post_pr_comment：向固定 PR 发布评审摘要并返回 Gitee 的评论编号。
 
 
 def _load_commits(repo: Path, number: int, target_ref: str, target_sha: str, head_sha: str) -> None:
@@ -77,16 +103,21 @@ def _load_commits(repo: Path, number: int, target_ref: str, target_sha: str, hea
 # _load_commits：补齐本地 Git 对象，评审始终使用接口返回的提交哈希。
 
 
-def load_gitee_pr(repo_path: str, number: int, intent: str | None = None) -> tuple[str, GiteePullRequest, str]:
-    """从 origin 确定 PR 所属仓库，返回 PR 快照和作者意图。"""
-    if type(number) is not int or number <= 0:
-        raise InputError("Gitee PR 编号必须为正整数。")
+def resolve_gitee_origin(repo_path: str) -> tuple[Path, str]:
     repo = resolve_repository(repo_path)
     origin = decode_text(run_git(repo, "config", "--get", "remote.origin.url")).strip()
     match = ORIGIN_PATTERN.fullmatch(origin)
     if match is None or any(part in {".", ".."} for part in match.groups()):
         raise InputError("--gitee-pr 需要指向 Gitee 仓库的 origin 地址。")
-    repository = "/".join(match.groups())
+    return repo, "/".join(match.groups())
+# resolve_gitee_origin：从本地 origin 解析固定的 Gitee 仓库身份。
+
+
+def load_gitee_pr(repo_path: str, number: int, intent: str | None = None) -> tuple[str, GiteePullRequest, str]:
+    """从 origin 确定 PR 所属仓库，返回 PR 快照和作者意图。"""
+    if type(number) is not int or number <= 0:
+        raise InputError("Gitee PR 编号必须为正整数。")
+    repo, repository = resolve_gitee_origin(repo_path)
     payload = _read_pr(repository, number)
     try:
         base, head = payload["base"], payload["head"]
@@ -108,10 +139,12 @@ def load_gitee_pr(repo_path: str, number: int, intent: str | None = None) -> tup
     bases = run_git(repo, "merge-base", "--all", target_sha, head_sha, allow_no_matches=True).splitlines()
     if len(bases) != 1:
         raise InputError("无法确定 PR 的唯一共同祖先，请检查仓库历史。")
+    head_repository = head.get("repo")
     pr: GiteePullRequest = {
         "repository": repository, "number": number, "url": f"https://gitee.com/{repository}/pulls/{number}",
         "target_ref": target_ref, "target_sha": target_sha, "head_sha": head_sha,
-        "merge_base_sha": decode_text(bases[0]),
+        "merge_base_sha": decode_text(bases[0]), "state": payload.get("state"),
+        "head_repository": head_repository.get("full_name") if isinstance(head_repository, dict) else None,
     }
     return str(repo), pr, description
 # load_gitee_pr：将 Gitee PR 的提交、共同祖先和作者意图转换为现有评审入口的输入。
