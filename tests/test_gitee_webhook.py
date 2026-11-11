@@ -61,6 +61,17 @@ class GiteeWebhookTests(unittest.TestCase):
                 code, original = deliver(payload)
                 self.assertEqual(code, 202)
                 self.assertEqual(deliver({**payload, "action": "update"}), (202, original))
+                documented = {
+                    "hook_name": "merge_request_hooks", "password": "offline-password",
+                    "pull_request": {"number": 7, "state": "open", "head": {"sha": "b" * 40},
+                                     "base": {"ref": "main", "sha": "a" * 40, "repo": {
+                                         "full_name": "示例组织/展示仓库名", "path_with_namespace": REPOSITORY,
+                                     }}},
+                }
+                self.assertEqual(deliver(documented), (202, original))
+                self.assertEqual(deliver({**documented, "action": "update"}), (202, original))
+                closed = {**documented["pull_request"], "state": "closed"}
+                self.assertEqual(deliver({**documented, "pull_request": closed}), (200, {"status": "ignored"}))
                 job = _claim(self._queue)
                 self.assertEqual(job["head_sha"], "b" * 40)
                 self.assertIsNone(_claim(self._queue))
@@ -68,7 +79,7 @@ class GiteeWebhookTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 worker.join()
-    # test_http_checks_password_and_deduplicates_versions：验证接收端认证、事件过滤、旧版字段和持久去重。
+    # test_http_checks_password_and_deduplicates_versions：验证认证、事件过滤、官方载荷和跨格式去重。
 
     def test_stale_event_never_starts_review_and_later_head_skips_comment(self) -> None:
         _enqueue(self._queue, self._job)

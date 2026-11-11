@@ -22,17 +22,24 @@ WEBHOOK_PATH = "/webhooks/gitee"
 
 
 def _pr_event(payload: dict, repository: str) -> dict | None:
-    if payload.get("hook_name") != "pull_request" or payload.get("action") not in ("open", "update", "reopened"):
+    hook = payload.get("hook_name")
+    action = payload.get("action")
+    if hook not in ("pull_request", "merge_request_hooks"):
+        return None
+    if action not in ("open", "update", "reopened") and not (hook == "merge_request_hooks" and action is None):
         return None
     try:
         pull = payload["pull_request"]
+        if action is None and pull.get("state") != "open":
+            return None
         base, head = pull["base"], pull["head"]
         number = pull["number"]
         target_ref = base.get("ref") or pull.get("target_branch")
         target_sha = base.get("sha") or (base.get("last_commit") or {}).get("sha")
         head_sha = head.get("sha") or (head.get("last_commit") or {}).get("sha")
-        repositories = (base.get("repo"), payload.get("target_repo"), payload.get("repository"), payload.get("repo"))
-        names = (item.get("full_name") or item.get("path_with_namespace") for item in repositories if isinstance(item, dict))
+        repositories = (base.get("repo"), payload.get("repository"), payload.get("project"),
+                        payload.get("target_repo"), payload.get("repo"))
+        names = (item.get("path_with_namespace") or item.get("full_name") for item in repositories if isinstance(item, dict))
         target = next((name for name in names if isinstance(name, str) and name), "")
     except (KeyError, TypeError, AttributeError) as exc:
         raise InputError("PR 事件缺少分支或提交字段。") from exc

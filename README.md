@@ -619,3 +619,45 @@ PY
 接收真实 Gitee 请求时，让已有 HTTPS 入口将 `/webhooks/gitee` 转发至本机 `127.0.0.1:8765`。在仓库 **管理 → WebHooks** 添加该 HTTPS URL，设置同一个密码并选择 **Pull Request**。在受信任的测试分支新建 PR、再推送修复，观察任务分别生成首次评审和增量复审。对带本机构建配置的服务，自动检查只执行同仓库提交。跨 Fork 的自动构建交给隔离 CI。[Gitee WebHook 文档](https://help.gitee.com/webhook/how-to-add-webhook/)
 
 要发布真实评论，在启动终端设置有 PR 评论权限的 `GITEE_TOKEN`，并追加 `--publish-comments`。可先用 `--reports-dir reports/gitee-comment-check` 单独验收，将尚未发布评论的 PR #1 版本再投递两次。服务复核当前 PR 版本后发布一条绑定提交的本地门禁摘要，任务状态为 `published` 时会记录评论编号。[Gitee API](https://gitee.com/api/v5/swagger)
+
+### 验收 Gitee 直接投递
+
+在原服务终端停止上一轮监听，保留 `GITEE_WEBHOOK_PASSWORD`、`GITEE_TOKEN` 和 `DEEPSEEK_API_KEY`，拉取更新后启动独立验收任务库。
+
+```bash
+cd /home/py/langgraph-code-review
+git pull --ff-only
+.venv/bin/python -m code_review.gitee_webhook --repo . \
+  --checks-profile contract --publish-comments \
+  --reports-dir reports/gitee-live-webhook
+```
+
+已有公网 HTTPS 入口时，转发 `/webhooks/gitee` 到 `127.0.0.1:8765`。也可在 Ubuntu 的另一个终端运行 Cloudflare Quick Tunnel。该地址随隧道进程启动，适用于临时测试。以下是 Ubuntu `amd64` 或 `arm64` 的下载与启动命令，文件保存在样例目录中。[Cloudflare Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) · [官方发布文件](https://github.com/cloudflare/cloudflared/releases/tag/2026.10.7)
+
+```bash
+cd /home/py/langgraph-code-review
+curl -fL -o data/cloudflared \
+  "https://github.com/cloudflare/cloudflared/releases/download/2026.10.7/cloudflared-linux-$(dpkg --print-architecture)" \
+  && chmod +x data/cloudflared \
+  && ./data/cloudflared tunnel --url http://127.0.0.1:8765
+```
+
+将生成的 `https://…trycloudflare.com` 加上 `/webhooks/gitee`，填到 Gitee 仓库 **管理 → WebHooks**。选择 **Pull Request**，密码填写 `GITEE_WEBHOOK_PASSWORD` 对应的值。保持服务和隧道终端运行。Gitee 的测试按钮可确认入口连通，真实评审由接下来的 PR 操作触发。[Gitee WebHook 文档](https://help.gitee.com/webhook/how-to-add-webhook/)
+
+推送两条独立测试分支，再从 `codex/pr-webhook-fix` 向 `codex/pr-webhook-base` 创建新 PR。描述可沿用「取消内置默认标签，缺少自定义标签时返回空指针，由调用方处理缺省行为」。等待服务终端出现 `published`，核对 PR 首条摘要显示缺陷版本的测试和门禁阻塞。
+
+```bash
+cd /home/py/langgraph-code-review
+git -C data/contract_repo push https://gitee.com/FLAME-1207/langgraph-code-review.git \
+  plain-base:refs/heads/codex/pr-webhook-base \
+  plain-head:refs/heads/codex/pr-webhook-fix
+```
+
+往同一个 PR 的源分支推送判空修复。核对服务自动生成新报告，旧候选关闭，评论记录新提交及通过的门禁。
+
+```bash
+git -C data/contract_repo push https://gitee.com/FLAME-1207/langgraph-code-review.git \
+  guarded-head:refs/heads/codex/pr-webhook-fix
+```
+
+验收结束后可停掉临时隧道，并在 Gitee 移除该临时 WebHook。
