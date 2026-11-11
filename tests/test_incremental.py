@@ -15,6 +15,7 @@ from test_parallel_review import CANDIDATE, build_review_graph, response
 from test_review_pipeline import LABEL_EVIDENCE, vote_response
 
 if build_review_graph is not None:
+    from code_review.evidence_check import PLAN_PROMPT
     from code_review.incremental import PROMPT
 
 
@@ -77,8 +78,16 @@ class IncrementalReviewTests(unittest.TestCase):
             if tools:
                 self.assertEqual([item["path"] for item in material["files"]], ["caller.cpp"])
                 return response()
-            return {**response(), "raw_response": '{"queries":[],"reason":"离线测试"}'}
-        # complete：模拟发现只看增量，复核用真实 head 中的保护逻辑关闭旧问题。
+            if messages[0]["content"].startswith(PLAN_PROMPT):
+                return {**response(), "raw_response": json.dumps({
+                    "queries": ["load_label", "label_length", "load_label(bool"], "reason": "核对实现和调用方",
+                })}
+            searches = material["search_results"]
+            self.assertEqual([call["args"]["query"] for call in searches],
+                             ["load_label", "label_length", "load_label(bool"])
+            self.assertTrue(all(call["result"]["commit_sha"] == material["head_sha"] for call in searches))
+            return response()
+        # complete：重放带签名片段的补查计划，复核用真实 head 中的保护逻辑关闭旧问题。
 
         code, result = self._invoke(complete, "--re-review", str(original), "--head", "guarded-head")
         self.assertEqual(code, 0)
@@ -86,6 +95,9 @@ class IncrementalReviewTests(unittest.TestCase):
         self.assertEqual(incremental["issues"][0]["outcome"], "resolved")
         self.assertEqual(incremental["issues"][0]["evidence"][0]["commit_sha"], incremental["head_sha"])
         self.assertEqual(result["review_gate"]["status"], "passed")
+        self.assertEqual(result["discovery"]["status"], "completed")
+        self.assertEqual(result["discovery"]["model_attempts"], 4)
+        self.assertEqual(result["discovery"]["tool_attempts"], 3)
         saved = json.loads(Path(result["report_paths"]["json"]).read_text(encoding="utf-8"))
         self.assertEqual(saved["incremental_review"]["issues"][0]["evidence_head_sha"], incremental["base_sha"])
     # test_fixed_issue_has_new_head_evidence_and_diff_only_discovery：核对旧位置、新证据与增量范围。

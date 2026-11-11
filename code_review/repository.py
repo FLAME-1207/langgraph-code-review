@@ -7,6 +7,13 @@ from .context import CPP_SUFFIXES, read_committed_text
 from .git_input import InputError, ReviewInput, decode_text, run_git
 
 
+def validate_search_query(query: object) -> None:
+    """校验固定提交字面搜索使用的单行查询。"""
+    if not isinstance(query, str) or not query.strip() or len(query) > 160 or any(char in query for char in "\r\n\0"):
+        raise InputError("query 必须是1至160字符的非空单行字符串。")
+# validate_search_query：供搜索工具和补查计划共用查询校验，允许函数签名等源码片段。
+
+
 def bounded_result(result: dict) -> dict:
     """拒绝过大的工具输出，避免单个超长代码行突破片段预算。"""
     if len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > 16 * 1024:
@@ -63,8 +70,7 @@ class RepositoryReader:
 
     def search_code(self, query: str, version: str = "head", max_hits: int = 5) -> dict:
         """文字搜索后返回匹配行及前后4行，明确命中和文件展开限制。"""
-        if not isinstance(query, str) or not query.strip() or len(query) > 160 or any(char in query for char in "\r\n\0"):
-            raise InputError("query 必须是1至160字符的非空单行字符串。")
+        validate_search_query(query)
         if type(max_hits) is not int or not 1 <= max_hits <= 8:
             raise InputError("max_hits 必须为1至8。")
         commit = self._commit(version)

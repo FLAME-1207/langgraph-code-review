@@ -212,9 +212,49 @@ class ParallelReviewTests(unittest.TestCase):
                 self.assertEqual([entry["phase"] for entry in saved["evidence_check"]["model_history"]], ["plan", "review"])
     # test_empty_workers_get_caller_evidence_on_both_samples：覆盖条件路由、查询、候选汇总和报告留痕。
 
+    def test_literal_evidence_queries_reach_frozen_repository(self) -> None:
+        """重放服务器计划，签名片段与普通函数名均原样搜索固定 head。"""
+        plan = {"queries": ["load_label", "label_length", "load_label(bool"], "reason": "核对实现和调用方"}
+
+        def complete(messages, tools=None):
+            """两路返回空候选后，检查计划中的全部搜索和真实调用方代码。"""
+            if tools:
+                return response()
+            if messages[0]["content"].startswith(PLAN_PROMPT):
+                return {**response(), "raw_response": json.dumps(plan)}
+            material = json.loads(messages[1]["content"])
+            searches = material["search_results"]
+            self.assertEqual([call["args"]["query"] for call in searches], plan["queries"])
+            for call in searches:
+                self.assertEqual(call["args"]["version"], "head")
+                self.assertEqual(call["result"]["commit_sha"], material["head_sha"])
+                self.assertTrue(call["result"]["hits"])
+            caller = [line["text"] for hit in searches[0]["result"]["hits"]
+                      if hit["path"] == "caller.cpp" for line in hit["lines"]]
+            protected = any("if (label == nullptr)" in line for line in caller)
+            return response(findings=[] if protected else [CANDIDATE])
+        # complete：依据真实搜索片段区分保护路径，并验证签名查询没有被改写。
+
+        for group, count in (("plain", 1), ("guarded", 0)):
+            with self.subTest(group=group):
+                result = self._run(complete, base=f"{group}-base", head=f"{group}-head")
+                self.assertEqual(result["status"], "completed")
+                self.assertEqual(result["model_attempts"], 4)
+                self.assertEqual(result["tool_attempts"], 3)
+                self.assertEqual(len(result["findings"]), count)
+                saved = json.loads(Path(result["report_paths"]["json"]).read_text(encoding="utf-8"))
+                self.assertEqual(saved["evidence_check"]["plan"], plan)
+                self.assertEqual(len(saved["evidence_check"]["tool_trace"]), 3)
+    # test_literal_evidence_queries_reach_frozen_repository：回归服务器签名查询故障，检查真实 Git 取证和报告。
+
     def test_invalid_evidence_plan_stops_without_search(self) -> None:
-        """超量、重复、非标识符查询或缺理由时整批拒绝。"""
-        for queries, reason in ((["a", "b", "c", "d"], "太多"), (["a", "a"], "重复"), (["a();"], "表达式"), ([], "")):
+        """超量、重复、非法查询字符串或缺理由时整批拒绝。"""
+        invalid_plans = (
+            (["a", "b", "c", "d"], "太多"), (["a", "a"], "重复"), ("load_label", "非列表"),
+            ([""], "空查询"), ([" "], "纯空白"), (["a" * 161], "超长"), ([7], "非字符串"),
+            (["a\nb"], "换行"), (["a\rb"], "回车"), (["a\0b"], "空字符"), ([], ""),
+        )
+        for queries, reason in invalid_plans:
             with self.subTest(queries=queries, reason=reason):
                 planned = {**response(), "raw_response": json.dumps({"queries": queries, "reason": reason})}
                 complete = Mock(side_effect=[response(), response(), planned])
