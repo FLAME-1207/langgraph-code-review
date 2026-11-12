@@ -58,6 +58,7 @@ def main() -> int:
     parser.add_argument("--approval-file", help="审批 JSON 文件，省略则只查看状态")
     parser.add_argument("--re-review", metavar="REVIEW_JSON", help="用旧主图报告的 head 作为 base，对新提交增量复审")
     parser.add_argument("--repair-file", help="手动指定一个已有 C++ 文件的仓库相对路径，省略时由模型选择")
+    parser.add_argument("--push-repair", action="store_true", help="在 Gitee PR 的修复提交通过检查和复审后推送源分支")
     parser.add_argument("--finding-id", action="append", help="复核指定候选 ID，可重复此选项")
     parser.add_argument("--reports-dir", default="reports", help="审查与检查的本地运行记录根目录")
     args = parser.parse_args()
@@ -72,6 +73,8 @@ def main() -> int:
         or any(value is not None for value in (args.base, args.head, args.intent))
     ):
         parser.error("--repair-report 需要一个 --finding-id，提交和修改目的来自报告。")
+    if args.push_repair and (args.repair_report is None or not (args.checks_profile or args.checks_config)):
+        parser.error("--push-repair 需要 --repair-report 以及 --checks-profile 或 --checks-config。")
     if args.gitee_pr is not None and (
         args.gitee_pr <= 0 or not args.review_pipeline or not args.repo
         or args.base is not None or args.head is not None or args.finding_id
@@ -81,20 +84,22 @@ def main() -> int:
         not args.review_pipeline or not args.head or not args.intent or args.base is not None or args.finding_id
     ):
         parser.error("--re-review 需要 --review-pipeline 和 --gitee-pr，或显式提供 --head 和 --intent。")
-    if (args.risk_policy is None) != (args.author is None) or (args.risk_policy is not None and not args.review_pipeline):
-        parser.error("--risk-policy 和 --author 需要同时用于 --review-pipeline。")
+    if (args.risk_policy is None) != (args.author is None) or (
+        args.risk_policy is not None and not (args.review_pipeline or args.push_repair)
+    ):
+        parser.error("--risk-policy 和 --author 需要同时用于 --review-pipeline 或 --push-repair。")
     if args.approval_file is not None and args.review_approval is None:
         parser.error("--approval-file 需要与 --review-approval 一起使用。")
     if args.human_review and not args.review_pipeline:
         parser.error("--human-review 需要与 --review-pipeline 一起使用。")
     if args.decisions is not None and args.resume_human_review is None:
         parser.error("--decisions 需要与 --resume-human-review 一起使用。")
-    if args.security_review and not args.review_pipeline:
-        parser.error("--security-review 需要与 --review-pipeline 一起使用。")
-    if args.checks_profile and not args.review_pipeline:
-        parser.error("--checks-profile 需要与 --review-pipeline 一起使用。")
-    if args.checks_config is not None and not (args.review_pipeline or args.run_checks == "configured"):
-        parser.error("--checks-config 需要与 --run-checks 或 --review-pipeline 一起使用，且不能同时选预设。")
+    if args.security_review and not (args.review_pipeline or args.push_repair):
+        parser.error("--security-review 需要与 --review-pipeline 或 --push-repair 一起使用。")
+    if args.checks_profile and not (args.review_pipeline or args.push_repair):
+        parser.error("--checks-profile 需要与 --review-pipeline 或 --push-repair 一起使用。")
+    if args.checks_config is not None and not (args.review_pipeline or args.push_repair or args.run_checks == "configured"):
+        parser.error("--checks-config 需要与 --run-checks、--review-pipeline 或 --push-repair 一起使用。")
     if args.run_checks == "configured" and args.checks_config is None:
         parser.error("未指定预设时，--run-checks 需要 --checks-config。")
     if args.resume_human_review is not None or args.review_approval is not None:
@@ -180,9 +185,15 @@ def main() -> int:
             directory = create_report_dir(args.reports_dir)
             print(f"运行记录目录：{directory}", file=sys.stderr, flush=True)
             if repair_input is not None:
-                result = run_repair(repair_input, client, directory)
+                if args.push_repair:
+                    from .pr_repair import run_pr_repair
+
+                    result = run_pr_repair(repair_input, client, directory, checks_profile=args.checks_profile,
+                                           checks_config=config, security=args.security_review, risk=risk)
+                else:
+                    result = run_repair(repair_input, client, directory)
                 print(json.dumps(result, ensure_ascii=False, indent=2))
-                return 0 if result["status"] == "patch_ready" else 3
+                return 0 if result["status"] in {"patch_ready", "pushed"} else 3
             if args.verify_report:
                 graph = build_verification_graph(client, directory)
                 result = graph.invoke({"source_report": args.verify_report, "repo": args.repo, "finding_ids": args.finding_id})

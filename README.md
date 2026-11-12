@@ -663,3 +663,33 @@ git -C data/contract_repo push https://gitee.com/FLAME-1207/langgraph-code-revie
 ```
 
 验收结束后可停掉临时隧道，并在 Gitee 移除该临时 WebHook。
+
+## 阶段四第 3 步 · 自动提交并推送 AI 修复
+
+`--repair-report` 配合 `--push-repair` 使用已有 Gitee PR 报告和人工决定。AI 生成 `repair.patch` 后，程序在隔离 Git 暂存区应用该补丁并创建本地提交。构建、测试和增量复审均以这个提交为 head。旧问题全部解决且机器门禁通过后，程序再次读取 PR 状态，确认远端源分支仍指向原提交，再推送同一个修复提交。目标分支的合并由平台审批和合并流程处理。
+
+用一个新的同仓库测试 PR 验收。将样例的 `plain-head` 推到新源分支 `codex/pr-ai-repair`，在 Gitee 从该分支向已有的 `codex/pr-webhook-base` 创建 PR。
+
+```bash
+cd /home/py/langgraph-code-review
+git -C /home/py/langgraph-code-review/data/contract_repo push \
+  https://gitee.com/FLAME-1207/langgraph-code-review.git \
+  plain-head:refs/heads/codex/pr-ai-repair
+```
+
+在有 `DEEPSEEK_API_KEY` 的交互终端启动评审，沿用 Gitee PR 的描述。对要保留的问题选 `c` 确认，记下候选 ID 和原始 `review.json` 的路径。Git 推送使用 `origin` 的 Git 凭据配置，私有 PR 的详情读取使用 `GITEE_TOKEN`。
+
+```bash
+read -rp '输入 Gitee 测试 PR 编号: ' PR_NUMBER
+.venv/bin/python -m code_review --repo . --gitee-pr "$PR_NUMBER" \
+  --review-pipeline --human-review --checks-profile contract
+
+read -rp '输入原始 review.json 路径: ' SOURCE_REPORT
+read -rp '输入要修复的候选 ID: ' FINDING_ID
+.venv/bin/python -m code_review --repair-report "$SOURCE_REPORT" \
+  --finding-id "$FINDING_ID" --checks-profile contract --push-repair
+```
+
+运行摘要 `status: pushed` 表示已更新 PR 源分支。核对 Gitee 的新源提交、`repair_head_sha` 和复审的 `review_gate.head_sha` 是否相同。`pr-repair.json` 记录补丁、复审结果和本地提交引用。若门禁阻塞，结果为 `blocked`，可在对应 `review.json` 查看原因。若为 `push_unconfirmed`，先用 Gitee 当前源提交核对推送结果。
+
+使用自定义检查时传入原来的 `--checks-config`。原报告启用的独立安全评审会在修复提交上重跑。原报告启用了风险审批时，提供本轮 `--risk-policy` 和 `--author`，程序为新版本生成单独的审批记录。WebHook 服务运行期间，推送事件仍会触发服务端复审与评论回写。

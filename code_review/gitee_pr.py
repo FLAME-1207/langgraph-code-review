@@ -30,6 +30,7 @@ class GiteePullRequest(TypedDict):
     merge_base_sha: str
     state: str | None
     head_repository: str | None
+    head_ref: str | None
 
 
 def _request_pr_api(path: str, comment: str | None = None) -> dict:
@@ -113,6 +114,17 @@ def resolve_gitee_origin(repo_path: str) -> tuple[Path, str]:
 # resolve_gitee_origin：从本地 origin 解析固定的 Gitee 仓库身份。
 
 
+def gitee_push_url(repo: Path, repository: str) -> str:
+    urls = decode_text(run_git(repo, "config", "--get-all", "remote.origin.pushurl", allow_no_matches=True)).splitlines()
+    if not urls:
+        urls = decode_text(run_git(repo, "config", "--get-all", "remote.origin.url")).splitlines()
+    match = ORIGIN_PATTERN.fullmatch(urls[0]) if len(urls) == 1 else None
+    if match is None or "/".join(match.groups()).casefold() != repository.casefold():
+        raise InputError("origin 必须有且只有一个指向当前 Gitee 仓库的推送地址。")
+    return urls[0]
+# gitee_push_url：核对 origin 的推送目的地，支持同一仓库的 HTTPS 或 SSH 地址。
+
+
 def load_gitee_pr(repo_path: str, number: int, intent: str | None = None) -> tuple[str, GiteePullRequest, str]:
     """从 origin 确定 PR 所属仓库，返回 PR 快照和作者意图。"""
     if type(number) is not int or number <= 0:
@@ -140,11 +152,13 @@ def load_gitee_pr(repo_path: str, number: int, intent: str | None = None) -> tup
     if len(bases) != 1:
         raise InputError("无法确定 PR 的唯一共同祖先，请检查仓库历史。")
     head_repository = head.get("repo")
+    head_ref = head.get("ref")
     pr: GiteePullRequest = {
         "repository": repository, "number": number, "url": f"https://gitee.com/{repository}/pulls/{number}",
         "target_ref": target_ref, "target_sha": target_sha, "head_sha": head_sha,
         "merge_base_sha": decode_text(bases[0]), "state": payload.get("state"),
         "head_repository": head_repository.get("full_name") if isinstance(head_repository, dict) else None,
+        "head_ref": head_ref if isinstance(head_ref, str) and head_ref else None,
     }
     return str(repo), pr, description
 # load_gitee_pr：将 Gitee PR 的提交、共同祖先和作者意图转换为现有评审入口的输入。

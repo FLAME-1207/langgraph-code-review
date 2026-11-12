@@ -4,6 +4,7 @@ from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -12,7 +13,8 @@ from unittest.mock import Mock, patch
 from code_review.__main__ import main
 from contract_fixture import CHANGE_INTENT, create_contract_demo
 from test_parallel_review import CANDIDATE, build_review_graph, response
-from test_review_pipeline import LABEL_EVIDENCE, vote_response
+from test_repair import EDIT, NEW_LINES, OLD_LINE, start_human_review
+from test_review_pipeline import CALLER_LOOKUP, LABEL_EVIDENCE, vote_response
 
 if build_review_graph is not None:
     from code_review.incremental import PROMPT
@@ -33,7 +35,8 @@ class GiteePullRequestTests(unittest.TestCase):
         (self._fixture / "target_only.cpp").write_text("// 目标分支的独立修改。\n", encoding="utf-8")
         self._git(self._fixture, "add", "target_only.cpp")
         self._git(self._fixture, "commit", "-m", "Advance the target independently")
-        self._git(self._fixture, "push", str(self._remote), "main:refs/heads/main", "plain-head:refs/pull/7/head")
+        self._git(self._fixture, "push", str(self._remote), "main:refs/heads/main", "plain-head:refs/pull/7/head",
+                  "plain-head:refs/heads/change")
         self._git(self._root, "clone", "--no-local", "--single-branch", "--no-tags", "--branch", "main",
                   str(self._remote), str(self._repo))
         origin = "https://gitee.com/example/contract.git"
@@ -57,7 +60,8 @@ class GiteePullRequestTests(unittest.TestCase):
         payload = {
             "number": number, "title": "修改标签返回约定", "body": CHANGE_INTENT,
             "base": {"ref": target_ref, "sha": self._target, "repo": {"full_name": "example/contract"}},
-            "head": {"sha": self._git(self._fixture, "rev-parse", version)},
+            "head": {"sha": self._git(self._fixture, "rev-parse", version), "ref": "change",
+                     "repo": {"full_name": "example/contract"}}, "state": "open",
         }
         endpoint = f"https://gitee.com/api/v5/repos/example/contract/pulls/{number}"
         reply = Mock()
@@ -82,17 +86,21 @@ class GiteePullRequestTests(unittest.TestCase):
         return code, json.loads(output.getvalue()) if output.getvalue() else {}, errors.getvalue()
     # _invoke：走真实 CLI 与图，替换 HTTP 响应和模型，保留 Git 对象获取行为。
 
-    def _initial_review(self) -> dict:
+    def _initial_review(self, *args: str) -> dict:
         def complete(messages, tools=None):
             system, material = messages[0]["content"], json.loads(messages[1]["content"])
             if "本工作者的审查侧重点" in system:
                 self.assertEqual(material["intent"], CHANGE_INTENT)
                 self.assertEqual(material["changed_files"], [{"path": "label.cpp", "status": "M"}])
                 return response(findings=[CANDIDATE])
-            return vote_response("confirmed", [LABEL_EVIDENCE])
+            if len(messages) == 2:
+                return response(calls=[CALLER_LOOKUP])
+            return vote_response("confirmed", [LABEL_EVIDENCE, {
+                "version": "head", "path": "caller.cpp", "start_line": 7, "end_line": 7, "quote": OLD_LINE,
+            }])
         # complete：确认目标分支的独立提交没有进入 PR 差异，再生成已确认的旧问题。
 
-        code, summary, _ = self._invoke(complete)
+        code, summary, _ = self._invoke(complete, args=args)
         self.assertEqual(code, 3)
         self.assertEqual(summary["review_gate"]["status"], "blocked")
         saved = json.loads(Path(summary["report_paths"]["json"]).read_text(encoding="utf-8"))
@@ -147,3 +155,113 @@ class GiteePullRequestTests(unittest.TestCase):
                 self.assertIn(message, error)
         unexpected.assert_not_called()
     # test_wrong_pr_changed_target_and_same_head_fail_before_model：防止把旧报告用于不兼容的 PR 或版本。
+
+    def _authorize_repair(self) -> dict:
+        from code_review.human_review import resume_human_review
+
+        original = self._initial_review("--human-review", "--non-interactive", "--checks-profile", "contract")
+        report = Path(original["report_paths"]["json"])
+        decision = self._root / "decision.json"
+        decision.write_text(json.dumps({
+            "review_id": original["review_id"], "head_sha": original["gitee_pr"]["head_sha"], "reviewer": "reviewer",
+            "decisions": [{"finding_id": "F0001", "action": "request_fix", "reason": "离线验证"}],
+        }), encoding="utf-8")
+        resume_human_review(str(report.parent), str(decision))
+        return original
+    # _authorize_repair：生成绑定 Gitee PR 的报告并记录一条人工修复决定。
+
+    def _push_repair(self, original: dict, complete, *, head_sha: str | None = None) -> tuple[int, dict]:
+        pr = original["gitee_pr"]
+        payload = {"number": pr["number"], "state": "open", "body": CHANGE_INTENT,
+                   "base": {"ref": "main", "sha": self._target, "repo": {"full_name": "example/contract"}},
+                   "head": {"ref": "change", "sha": head_sha or pr["head_sha"],
+                            "repo": {"full_name": "example/contract"}}}
+        argv = ["code_review", "--repair-report", original["report_paths"]["json"], "--finding-id", "F0001",
+                "--push-repair", "--checks-profile", "contract", "--reports-dir", str(self._root / "reports")]
+        output = io.StringIO()
+        client = Mock(model_name="offline", complete=complete)
+        with patch("sys.argv", argv), patch("code_review.gitee_pr._read_pr", return_value=payload), \
+                patch("code_review.__main__._make_model_client", return_value=client), \
+                redirect_stdout(output), redirect_stderr(io.StringIO()):
+            code = main()
+        return code, json.loads(output.getvalue())
+    # _push_repair：运行自动修复 CLI，只替换 Gitee API 和模型，推送到真实 Git 裸库。
+
+    def _repair_model(self, *, new_text: str = NEW_LINES, before_recheck=None):
+        def complete(messages, tools=None):
+            system = messages[0]["content"]
+            if "你负责修复" in system:
+                self.assertIn("caller.cpp", json.loads(messages[1]["content"])["files"])
+                return {**response(), "raw_response": json.dumps({**EDIT, "target": "caller.cpp", "new_text": new_text})}
+            if system.startswith(PROMPT):
+                if before_recheck is not None:
+                    before_recheck()
+                if new_text == NEW_LINES:
+                    return vote_response("rejected", [
+                        {"version": "head", "path": "caller.cpp", "start_line": 8, "end_line": 9,
+                         "quote": "    if (label == nullptr) {\n        return 0;"},
+                    ], reason="调用方已判空")
+                return vote_response("confirmed", [
+                    {"version": "head", "path": "caller.cpp", "start_line": 7, "end_line": 7, "quote": new_text},
+                ], reason="调用方仍未判空")
+            if tools:
+                return response()
+            return {**response(), "raw_response": '{"queries":[],"reason":"现有材料足够"}'}
+        # complete：模拟 AI 生成指定修复，并用固定新源码复查旧问题。
+
+        return Mock(side_effect=complete)
+    # _repair_model：构造可选正确修复、错误修复及并发推送的离线模型。
+
+    @unittest.skipUnless(start_human_review is not None and shutil.which("g++"), "需要人工检查点与 g++")
+    def test_pr_repair_pushes_the_tested_ai_commit_and_rejects_stale_retry(self) -> None:
+        original = self._authorize_repair()
+        dirty = b"// Original worktree is dirty.\n"
+        (self._repo / "caller.cpp").write_bytes(dirty)
+        code, result = self._push_repair(original, self._repair_model())
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "pushed")
+        new_head = result["repair_head_sha"]
+        self.assertEqual(self._git(self._remote, "rev-parse", "refs/heads/change"), new_head)
+        self.assertEqual(self._git(self._remote, "rev-parse", "refs/heads/main"), self._target)
+        self.assertEqual(self._git(self._repo, "rev-parse", f"{new_head}^"), original["gitee_pr"]["head_sha"])
+        self.assertEqual(self._git(self._repo, "rev-parse", result["local_ref"]), new_head)
+        self.assertIn(NEW_LINES, self._git(self._repo, "show", f"{new_head}:caller.cpp").replace("\r\n", "\n"))
+        self.assertEqual((self._repo / "caller.cpp").read_bytes(), dirty)
+        self.assertTrue(Path(result["repair"]["report_paths"]["patch"]).is_file())
+        review = result["review"]
+        self.assertEqual(review["review_gate"]["head_sha"], new_head)
+        self.assertEqual(review["checks"]["tests"], "passed")
+        self.assertEqual([item["outcome"] for item in review["issues"]], ["resolved"])
+        unexpected = Mock(side_effect=AssertionError("过期报告不应再次调用模型"))
+        code, stale = self._push_repair(original, unexpected, head_sha=new_head)
+        self.assertEqual(code, 3, stale)
+        self.assertIn("已变化", stale["error"])
+        unexpected.assert_not_called()
+    # test_pr_repair_pushes_the_tested_ai_commit_and_rejects_stale_retry：验证生成、真实构建复审和定向推送。
+
+    @unittest.skipUnless(start_human_review is not None and shutil.which("g++"), "需要人工检查点与 g++")
+    def test_pr_repair_keeps_blocked_commit_local(self) -> None:
+        original = self._authorize_repair()
+        code, result = self._push_repair(original, self._repair_model(new_text=OLD_LINE.replace(";", " + 0;")))
+        self.assertEqual(code, 3, result)
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["review"]["checks"]["tests"], "failed")
+        self.assertEqual(self._git(self._repo, "rev-parse", result["local_ref"]), result["repair_head_sha"])
+        self.assertEqual(self._git(self._remote, "rev-parse", "refs/heads/change"), original["gitee_pr"]["head_sha"])
+    # test_pr_repair_keeps_blocked_commit_local：验证失败的测试和旧问题阻止推送并保留审计材料。
+
+    @unittest.skipUnless(start_human_review is not None and shutil.which("g++"), "需要人工检查点与 g++")
+    def test_pr_repair_lease_protects_a_concurrently_updated_branch(self) -> None:
+        original = self._authorize_repair()
+
+        def advance_source():
+            self._git(self._fixture, "push", str(self._remote), "guarded-head:refs/heads/change")
+        # advance_source：更新真实远端分支，让 Gitee API 测试替身仍返回旧版本。
+
+        code, result = self._push_repair(original, self._repair_model(before_recheck=advance_source))
+        self.assertEqual(code, 3, result)
+        self.assertEqual(result["status"], "push_unconfirmed")
+        self.assertEqual(result["review"]["review_gate"]["status"], "passed")
+        self.assertEqual(self._git(self._remote, "rev-parse", "refs/heads/change"),
+                         self._git(self._fixture, "rev-parse", "guarded-head"))
+    # test_pr_repair_lease_protects_a_concurrently_updated_branch：验证 API 未看到并发更新时 Git 仍保护源分支。
