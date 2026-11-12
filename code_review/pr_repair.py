@@ -43,8 +43,10 @@ def _commit_patch(repo: Path, repair: dict, ref: str) -> str:
             run_git(workspace, "read-tree", head)
             run_git(workspace, "apply", "--cached", "--whitespace=nowarn", "--", repair["report_paths"]["patch"])
             changed = decode_text(run_git(workspace, "diff", "--cached", "--name-status", "--no-renames", "-z", head))
-            if changed != f"M\0{repair['target']}\0":
-                raise InputError("修复补丁必须只修改模型选定的已有源码文件。")
+            entries = changed.split("\0")[:-1]
+            changes = sorted(zip(entries[::2], entries[1::2]))
+            if changes != [("M", path) for path in sorted(repair["targets"])]:
+                raise InputError("暂存的修改必须与补丁校验通过的已有源码文件完全一致。")
             tree = decode_text(run_git(workspace, "write-tree")).strip()
             commit = decode_text(run_git(
                 workspace, "-c", "user.name=LangGraph Code Review", "-c", "user.email=code-review@example.invalid",

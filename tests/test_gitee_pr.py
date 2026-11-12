@@ -187,12 +187,18 @@ class GiteePullRequestTests(unittest.TestCase):
         return code, json.loads(output.getvalue())
     # _push_repair：运行自动修复 CLI，只替换 Gitee API 和模型，推送到真实 Git 裸库。
 
-    def _repair_model(self, *, new_text: str = NEW_LINES, before_recheck=None):
+    def _repair_model(self, *, new_text: str = NEW_LINES, before_recheck=None, multiple_files: bool = False):
         def complete(messages, tools=None):
             system = messages[0]["content"]
             if "你负责修复" in system:
-                self.assertIn("caller.cpp", json.loads(messages[1]["content"])["files"])
-                return {**response(), "raw_response": json.dumps({**EDIT, "target": "caller.cpp", "new_text": new_text})}
+                files = json.loads(messages[1]["content"])["files"]
+                self.assertIn("caller.cpp", files)
+                edits = [{"target": "caller.cpp", "old_text": OLD_LINE, "new_text": new_text}]
+                if multiple_files:
+                    self.assertIn("label.cpp", files)
+                    edits.append({"target": "label.cpp", "old_text": "    return nullptr;",
+                                  "new_text": "    return nullptr; // 缺省值由调用方处理。"})
+                return {**response(), "raw_response": json.dumps({"edits": edits, "reason": EDIT["reason"]})}
             if system.startswith(PROMPT):
                 if before_recheck is not None:
                     before_recheck()
@@ -217,7 +223,7 @@ class GiteePullRequestTests(unittest.TestCase):
         original = self._authorize_repair()
         dirty = b"// Original worktree is dirty.\n"
         (self._repo / "caller.cpp").write_bytes(dirty)
-        code, result = self._push_repair(original, self._repair_model())
+        code, result = self._push_repair(original, self._repair_model(multiple_files=True))
         self.assertEqual(code, 0, result)
         self.assertEqual(result["status"], "pushed")
         new_head = result["repair_head_sha"]
@@ -226,6 +232,8 @@ class GiteePullRequestTests(unittest.TestCase):
         self.assertEqual(self._git(self._repo, "rev-parse", f"{new_head}^"), original["gitee_pr"]["head_sha"])
         self.assertEqual(self._git(self._repo, "rev-parse", result["local_ref"]), new_head)
         self.assertIn(NEW_LINES, self._git(self._repo, "show", f"{new_head}:caller.cpp").replace("\r\n", "\n"))
+        self.assertIn("return nullptr; // 缺省值由调用方处理。", self._git(self._repo, "show", f"{new_head}:label.cpp"))
+        self.assertEqual(result["repair"]["targets"], ["caller.cpp", "label.cpp"])
         self.assertEqual((self._repo / "caller.cpp").read_bytes(), dirty)
         self.assertTrue(Path(result["repair"]["report_paths"]["patch"]).is_file())
         review = result["review"]
@@ -237,7 +245,7 @@ class GiteePullRequestTests(unittest.TestCase):
         self.assertEqual(code, 3, stale)
         self.assertIn("已变化", stale["error"])
         unexpected.assert_not_called()
-    # test_pr_repair_pushes_the_tested_ai_commit_and_rejects_stale_retry：验证生成、真实构建复审和定向推送。
+    # test_pr_repair_pushes_the_tested_ai_commit_and_rejects_stale_retry：验证多文件补丁进入同一提交并通过复审与推送。
 
     @unittest.skipUnless(start_human_review is not None and shutil.which("g++"), "需要人工检查点与 g++")
     def test_pr_repair_keeps_blocked_commit_local(self) -> None:

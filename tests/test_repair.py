@@ -135,17 +135,22 @@ class RepairTests(unittest.TestCase):
 
     def test_invalid_model_edit_leaves_an_audit_without_patch(self) -> None:
         self._decide("confirm")
+        valid = {"target": "caller.cpp", "old_text": OLD_LINE, "new_text": NEW_LINES}
         for target, invalid in (("caller.cpp", {**EDIT, "old_text": "missing"}),
                                 ("caller.cpp", {**EDIT, "new_text": OLD_LINE}),
                                 ("caller.cpp", {**EDIT, "target": "other.cpp"}),
-                                (None, {**EDIT, "target": "other.cpp"})):
+                                (None, {**EDIT, "target": "other.cpp"}),
+                                (None, {"reason": "第二项越界", "edits": [valid, {**valid, "target": "other.cpp"}]}),
+                                (None, {"reason": "第二项重复", "edits": [valid, valid]}),
+                                (None, {"reason": "第二项原文错误", "edits": [valid, {**valid, "target": "label.cpp"}]}),
+                                ("caller.cpp", {"reason": "手动模式仍限定一处", "edits": [valid]})):
             with self.subTest(invalid=invalid, target=target):
                 code, result = self._repair(Mock(return_value={**response(), "raw_response": json.dumps(invalid)}), target)
                 self.assertEqual(code, 3)
                 self.assertEqual(result["status"], "failed")
                 self.assertNotIn("patch", result["report_paths"])
                 self.assertTrue(Path(result["report_paths"]["json"]).is_file())
-    # test_invalid_model_edit_leaves_an_audit_without_patch：拒绝缺失原文、空改动和额外字段。
+    # test_invalid_model_edit_leaves_an_audit_without_patch：整批拒绝缺失原文、空改动、越界或重复目标。
 
     def test_pending_rejected_and_invalid_targets_do_not_call_model(self) -> None:
         unexpected = Mock(side_effect=AssertionError("无有效授权不应请求模型"))
