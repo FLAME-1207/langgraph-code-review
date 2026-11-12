@@ -171,7 +171,7 @@
 
 ## 6. 当前下一步
 
-通过 HTTPS 接入 Gitee WebHook。用独立测试 PR 验收新建、推送修复分别触发首次评审和增量复审，并核对两条评论的提交哈希。[直接投递验收](../README.md#验收-gitee-直接投递)
+公网 HTTPS 已转发到 Ubuntu 的 WebHook 接收端。下一步在 Gitee 配置回调并验证测试投递，再用独立测试 PR 验收新建、推送修复分别触发首次评审和增量复审，并核对两条评论的提交哈希。[直接投递验收](../README.md#验收-gitee-直接投递)
 
 ## 7. 交付与验证记录
 
@@ -268,6 +268,7 @@
 | 临时 HTTPS 入口下载（2026-11-11） | Ubuntu 从 GitHub 下载 `cloudflared` 原始二进制时，9 分钟只下载约 15% | 改用 Cloudflare 软件源的 `.deb`，解包后从样例目录启动。已核对 `amd64` 和 `arm64` 下载地址及可执行文件路径，Ubuntu 下载和公网投递待继续 |
 | 临时 HTTPS 隧道启动（2026-11-12） | Ubuntu 22 秒下载完 19.0 MiB 的官方包，解包后启动 Quick Tunnel | 隧道成功注册 QUIC 连接，预检均通过。此后 SSH 会话断开，从公网访问回调路径得到 Cloudflare `502`，待核对服务器上的隧道进程和 `8765` 监听。Gitee 直接投递尚未验收 |
 | WebHook 接收端监听排查（2026-11-12） | 重连 Ubuntu 后检查隧道进程及 `127.0.0.1:8765` | `cloudflared` 进程仍在，接收端端口返回 `Connection refused`。先恢复 WebHook 服务，再复查原临时 HTTPS 地址 |
+| WebHook 公网转发检查（2026-11-12） | 恢复 Ubuntu 接收端后，对公网 HTTPS 回调路径发送 GET | 接收端返回预期的 `501 Unsupported method ('GET')`，确认转发抵达 Python 服务。Gitee 的 POST 投递和 PR 事件仍待验收 |
 
 ## 8. 更新约定
 
