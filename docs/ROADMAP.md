@@ -267,6 +267,7 @@
 | Gitee 官方 WebHook 载荷兼容（2026-11-11） | 接收 `merge_request_hooks`，兼容官方样例省略 `action` 的打开中 PR，优先使用仓库的 `path_with_namespace` | 本地 6 项 Webhook 测试通过，验证官方格式与此前回放格式对同一版本共用任务。准备独立分支及 HTTPS 验收步骤，Gitee 直接投递待运行 |
 | 临时 HTTPS 入口下载（2026-11-11） | Ubuntu 从 GitHub 下载 `cloudflared` 原始二进制时，9 分钟只下载约 15% | 改用 Cloudflare 软件源的 `.deb`，解包后从样例目录启动。已核对 `amd64` 和 `arm64` 下载地址及可执行文件路径，Ubuntu 下载和公网投递待继续 |
 | 临时 HTTPS 隧道启动（2026-11-12） | Ubuntu 22 秒下载完 19.0 MiB 的官方包，解包后启动 Quick Tunnel | 隧道成功注册 QUIC 连接，预检均通过。此后 SSH 会话断开，从公网访问回调路径得到 Cloudflare `502`，待核对服务器上的隧道进程和 `8765` 监听。Gitee 直接投递尚未验收 |
+| WebHook 接收端监听排查（2026-11-12） | 重连 Ubuntu 后检查隧道进程及 `127.0.0.1:8765` | `cloudflared` 进程仍在，接收端端口返回 `Connection refused`。先恢复 WebHook 服务，再复查原临时 HTTPS 地址 |
 
 ## 8. 更新约定
 
