@@ -44,10 +44,13 @@ class GiteeWebhookTests(unittest.TestCase):
             worker = Thread(target=server.serve_forever, daemon=True)
             worker.start()
 
-            def deliver(event):
+            def deliver(event, *, ping=False):
                 connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                headers = {"Content-Type": "application/json"}
+                if ping:
+                    headers["X-Gitee-Ping"] = "true"
                 try:
-                    connection.request("POST", WEBHOOK_PATH, json.dumps(event), {"Content-Type": "application/json"})
+                    connection.request("POST", WEBHOOK_PATH, json.dumps(event), headers)
                     reply = connection.getresponse()
                     return reply.status, json.loads(reply.read())
                 finally:
@@ -55,6 +58,12 @@ class GiteeWebhookTests(unittest.TestCase):
             # deliver：通过真实 HTTP 请求提交事件并解析接收状态。
 
             try:
+                sample = {**payload, "hook_name": "merge_request_hooks",
+                          "repo": {"path_with_namespace": "oschina/git-osc"}}
+                self.assertEqual(deliver({**sample, "password": "wrong"}, ping=True)[0], 403)
+                self.assertEqual(deliver(sample, ping=True), (200, {"status": "ping"}))
+                self.assertEqual(deliver(payload, ping=True), (200, {"status": "ping"}))
+                self.assertIsNone(_claim(self._queue))
                 self.assertEqual(deliver({**payload, "password": "wrong"})[0], 403)
                 self.assertEqual(deliver({**payload, "repo": {"path_with_namespace": "other/repo"}})[0], 400)
                 self.assertEqual(deliver({**payload, "action": "merge"}), (200, {"status": "ignored"}))
@@ -79,7 +88,7 @@ class GiteeWebhookTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 worker.join()
-    # test_http_checks_password_and_deduplicates_versions：验证认证、事件过滤、官方载荷和跨格式去重。
+    # test_http_checks_password_and_deduplicates_versions：验证认证、测试投递、事件过滤和跨格式去重。
 
     def test_stale_event_never_starts_review_and_later_head_skips_comment(self) -> None:
         _enqueue(self._queue, self._job)

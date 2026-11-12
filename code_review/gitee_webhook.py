@@ -231,6 +231,9 @@ def _serve_handler(path: Path, repository: str, password: bytes):
                 if not isinstance(token, str) or not compare_digest(token.encode("utf-8"), password):
                     self._respond(403, {"error": "invalid_password"})
                     return
+                if self.headers.get("X-Gitee-Ping", "").lower() == "true":
+                    self._respond(200, {"status": "ping"})
+                    return
                 event = _pr_event(payload, repository)
                 if event is None:
                     self._respond(200, {"status": "ignored"})
@@ -240,7 +243,7 @@ def _serve_handler(path: Path, repository: str, password: bytes):
                 self._respond(400, {"error": "invalid_event"})
             except sqlite3.Error:
                 self._respond(503, {"error": "queue_unavailable"})
-        # do_POST：校验密码、仓库和事件版本，持久化后立即确认接收。
+        # do_POST：校验密码后响应测试投递，真实 PR 则校验仓库和版本后入队。
 
     return Handler
 # _serve_handler：创建只接收已配置仓库 PR 事件的 HTTP 处理器。

@@ -642,7 +642,7 @@ curl -fL -o data/cloudflared.deb \
   && ./data/cloudflared-pkg/usr/bin/cloudflared tunnel --url http://127.0.0.1:8765
 ```
 
-将生成的 `https://…trycloudflare.com` 加上 `/webhooks/gitee`，填到 Gitee 仓库 **管理 → WebHooks**。选择 **Pull Request**，密码填写 `GITEE_WEBHOOK_PASSWORD` 对应的值。保持服务和隧道终端运行。Gitee 的测试按钮可确认入口连通，真实评审由接下来的 PR 操作触发。[Gitee WebHook 文档](https://help.gitee.com/webhook/how-to-add-webhook/)
+将生成的 `https://…trycloudflare.com` 加上 `/webhooks/gitee`，填到 Gitee 仓库 **管理 → WebHooks**。选择 **Pull Request**，密码填写 `GITEE_WEBHOOK_PASSWORD` 对应的值。保持服务和隧道终端运行。点击 Gitee 的 **测试** 后，密码正确的测试投递返回 `200` 和 `{"status":"ping"}`，真实评审由接下来的 PR 操作触发。[Gitee WebHook 文档](https://help.gitee.com/webhook/how-to-add-webhook/)
 
 日志出现 `Registered tunnel connection` 表示 `cloudflared` 已连接 Cloudflare。SSH 断开后，用 `pgrep -af '[c]loudflared tunnel'` 检查进程，再用 `curl -i --max-time 5 http://127.0.0.1:8765/webhooks/gitee` 检查本机接收端。当前处理器收到 GET 时返回 `501`，可用来确认它仍在监听。重启临时隧道后使用新打印的 HTTPS 地址。[Cloudflare 排查说明](https://developers.cloudflare.com/tunnel/troubleshooting/)
 
