@@ -259,6 +259,36 @@ class GiteePullRequestTests(unittest.TestCase):
     # test_pr_repair_keeps_blocked_commit_local：验证失败的测试和旧问题阻止推送并保留审计材料。
 
     @unittest.skipUnless(start_human_review is not None and shutil.which("g++"), "需要人工检查点与 g++")
+    def test_pr_repair_blocks_a_fix_that_changes_the_return_contract(self) -> None:
+        original = self._authorize_repair()
+        empty_return = '    return "";'
+
+        def complete(messages, tools=None):
+            system = messages[0]["content"]
+            if "你负责修复" in system:
+                return {**response(), "raw_response": json.dumps({"reason": "通过空字符串避免空指针", "edits": [
+                    {"target": "label.cpp", "old_text": "    return nullptr;", "new_text": empty_return},
+                ]})}
+            if system.startswith(PROMPT):
+                return vote_response("rejected", [{
+                    "version": "head", "path": "label.cpp", "start_line": 6, "end_line": 6, "quote": empty_return,
+                }], reason="strlen 不再收到空指针")
+            if tools:
+                return response()
+            return {**response(), "raw_response": '{"queries":[],"reason":"现有材料足够"}'}
+        # complete：复现模型因原症状消失而错误放行改变接口约定的补丁。
+
+        code, result = self._push_repair(original, Mock(side_effect=complete))
+        self.assertEqual(code, 3, result)
+        self.assertEqual(result["status"], "blocked")
+        review = result["review"]
+        self.assertEqual([item["outcome"] for item in review["issues"]], ["resolved"])
+        report = json.loads(Path(review["report_paths"]["json"]).read_text(encoding="utf-8"))
+        self.assertIn("load_label(false) must return nullptr", report["check_results"]["tests"]["output"])
+        self.assertEqual(self._git(self._remote, "rev-parse", "refs/heads/change"), original["gitee_pr"]["head_sha"])
+    # test_pr_repair_blocks_a_fix_that_changes_the_return_contract：模型关闭旧候选时仍用契约测试阻止错误推送。
+
+    @unittest.skipUnless(start_human_review is not None and shutil.which("g++"), "需要人工检查点与 g++")
     def test_pr_repair_lease_protects_a_concurrently_updated_branch(self) -> None:
         original = self._authorize_repair()
 
