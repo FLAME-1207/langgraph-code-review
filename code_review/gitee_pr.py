@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 from typing import TypedDict
 from urllib.error import HTTPError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from .git_input import InputError, decode_text, resolve_commit, resolve_repository, run_git
@@ -18,6 +19,8 @@ ORIGIN_PATTERN = re.compile(
 )
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
 MAX_PR_RESPONSE_BYTES = 512 * 1024
+PAGE_SIZE = 100
+MAX_API_PAGES = 10
 
 
 class GiteePullRequest(TypedDict):
@@ -33,7 +36,7 @@ class GiteePullRequest(TypedDict):
     head_ref: str | None
 
 
-def _request_pr_api(path: str, comment: str | None = None) -> dict:
+def _request_pr_api(path: str, comment: str | None = None, *, response_type: type = dict) -> dict | list:
     """访问固定 Gitee PR API，错误中只保留状态信息。"""
     url = f"https://gitee.com/api/v5/repos/{path}"
     token = os.environ.get("GITEE_TOKEN", "").strip()
@@ -63,7 +66,7 @@ def _request_pr_api(path: str, comment: str | None = None) -> dict:
         payload = json.loads(raw)
     except (ValueError, RecursionError) as exc:
         raise InputError("Gitee PR 响应不是有效的 JSON。") from exc
-    if not isinstance(payload, dict):
+    if not isinstance(payload, response_type):
         raise InputError("Gitee PR API 返回的响应结构无效。")
     return payload
 # _request_pr_api：读取详情或发布评论，限制响应大小并避免在报告中保存令牌。
@@ -75,6 +78,52 @@ def _read_pr(repository: str, number: int) -> dict:
         raise InputError("Gitee 返回的 PR 编号与请求不一致。")
     return payload
 # _read_pr：从 Gitee 读取并校验指定编号的 PR 元数据。
+
+
+def _read_pages(path: str, *, check_name: str | None = None) -> list[dict]:
+    records = {}
+    expected_total = None
+    for page in range(1, MAX_API_PAGES + 1):
+        params = {"page": page, "per_page": PAGE_SIZE}
+        if check_name is not None:
+            query = urlencode({**params, "check_name": check_name, "filter": "all"})
+            payload = _request_pr_api(f"{path}?{query}")
+            items, total = payload.get("check_runs"), payload.get("total_count")
+            if type(total) is not int or total < 0:
+                raise InputError("Gitee 检查项响应缺少有效总数。")
+            if expected_total is not None and total != expected_total:
+                raise InputError("Gitee 检查项在分页期间有变化，请重试。")
+            expected_total = total
+        else:
+            query = urlencode(params)
+            items = _request_pr_api(f"{path}?{query}", response_type=list)
+            total = None
+        if not isinstance(items, list) or any(not isinstance(item, dict) or type(item.get("id")) is not int
+                                              or item["id"] <= 0 for item in items):
+            raise InputError("Gitee 分页记录的结构无效。")
+        for item in items:
+            if item["id"] in records:
+                raise InputError("Gitee 分页期间记录有变化，请重试。")
+            records[item["id"]] = item
+        if total is not None:
+            if len(records) == total:
+                return list(records.values())
+            if len(records) > total or not items:
+                raise InputError("Gitee 检查项响应未覆盖完整结果。")
+        elif len(items) < PAGE_SIZE:
+            return list(records.values())
+    raise InputError("Gitee 查询结果超过分页上限。")
+# _read_pages：完整读取 Gitee 评论或检查项分页，拒绝不完整或重复的结果。
+
+
+def list_pr_comments(pr: GiteePullRequest) -> list[dict]:
+    return _read_pages(f"{pr['repository']}/pulls/{pr['number']}/comments")
+# list_pr_comments：读取指定 PR 的评论及 Gitee 记录的发布账号。
+
+
+def list_commit_check_runs(pr: GiteePullRequest, name: str) -> list[dict]:
+    return _read_pages(f"{pr['repository']}/commits/{pr['head_sha']}/check-runs", check_name=name)
+# list_commit_check_runs：查询固定源提交上指定名称的 Gitee 检查项。
 
 
 def post_pr_comment(pr: GiteePullRequest, body: str) -> int:
@@ -125,7 +174,7 @@ def gitee_push_url(repo: Path, repository: str) -> str:
 # gitee_push_url：核对 origin 的推送目的地，支持同一仓库的 HTTPS 或 SSH 地址。
 
 
-def load_gitee_pr(repo_path: str, number: int, intent: str | None = None) -> tuple[str, GiteePullRequest, str]:
+def load_gitee_pr_snapshot(repo_path: str, number: int, intent: str | None = None) -> tuple[str, GiteePullRequest, str, dict]:
     """从 origin 确定 PR 所属仓库，返回 PR 快照和作者意图。"""
     if type(number) is not int or number <= 0:
         raise InputError("Gitee PR 编号必须为正整数。")
@@ -160,5 +209,11 @@ def load_gitee_pr(repo_path: str, number: int, intent: str | None = None) -> tup
         "head_repository": head_repository.get("full_name") if isinstance(head_repository, dict) else None,
         "head_ref": head_ref if isinstance(head_ref, str) and head_ref else None,
     }
-    return str(repo), pr, description
+    return str(repo), pr, description, payload
+# load_gitee_pr_snapshot：返回固定版本、修改目的及同一次读取的原始平台数据。
+
+
+def load_gitee_pr(repo_path: str, number: int, intent: str | None = None) -> tuple[str, GiteePullRequest, str]:
+    repo, pr, description, _ = load_gitee_pr_snapshot(repo_path, number, intent)
+    return repo, pr, description
 # load_gitee_pr：将 Gitee PR 的提交、共同祖先和作者意图转换为现有评审入口的输入。

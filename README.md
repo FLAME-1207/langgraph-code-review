@@ -726,3 +726,18 @@ cd /home/py/langgraph-code-review
 ```
 
 其它仓库使用各自的 `--checks-config`。检查结束后程序重新读取 PR，期间源提交或目标提交发生变化会阻塞本次门禁。报告 `merge-preflight.json` 保留源和目标哈希、组合提交、构建测试和阻塞原因。退出码 `0` 表示预检通过，`3` 表示阻塞。命令无需模型密钥，组合提交保留在本地的 `refs/code-review/merge-preflight/`。
+
+## 阶段四第 5 步 · Gitee 检查与风险审批
+
+在合并预检命令中追加 `--require-ci CHECK` 可以要求一项 Gitee Check Run。参数可重复。每项检查按固定源提交查询，只采用同名的最新运行，其提交哈希必须一致，状态和结论必须分别为 `completed` 和 `success`。检查由 CI 在 Gitee 上发布，预检读取已发布的结果。[Gitee Checks API](https://gitee.com/api/v5/swagger#/Checks/getV5ReposOwnerRepoCommitsRefCheckRuns)
+
+追加 `--risk-policy FILE` 可复用阶段三的风险策略格式。合并预检根据目标提交到组合提交的变更路径分级，并从 Gitee PR 读取作者账号。需要审批时，报告的 `risk_approval.approval_command` 会输出一条可复制的命令。名单中的审批人使用自己的 Gitee 账号，把整条命令单独发在该 PR 的评论区。
+
+```text
+/approve-merge <完整源提交哈希> <完整目标提交哈希>
+/revoke-merge <完整源提交哈希> <完整目标提交哈希>
+```
+
+评论发布者来自 Gitee，每个审批人在同一版本对上只计最新决定。任何一端变更后，旧评论就不适用。启用 CI 或风险审批时，门禁还会核对 Gitee 当前的原生准入状态。报告分别列出 `gitee_ci`、`risk_approval` 和 `gitee_platform`，便于定位阻塞来源。[Gitee PR 审查说明](https://help.gitee.com/enterprise/code-manage/%E4%BB%A3%E7%A0%81%E8%AF%84%E5%AE%A1/Pull%20Request/%E5%BC%80%E5%8F%91%E5%8D%8F%E4%BD%9C/%E4%BD%BF%E7%94%A8%20Pull%20Request%20%E5%8A%9F%E8%83%BD%E8%BF%9B%E8%A1%8C%E4%BB%A3%E7%A0%81%E5%AE%A1%E6%9F%A5)
+
+在 PR #5 上追加 `--require-ci cpp-contract --risk-policy /path/to/risk-policy.json` 可以验收阻塞路径。如果 `cpp-contract` 尚未发布，应看到 `gitee_ci` 的 `missing`。只有所有启用的必需项通过且版本仍一致，`merge_gate` 才通过。

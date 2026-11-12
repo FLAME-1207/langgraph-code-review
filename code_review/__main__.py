@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
-from .approval import APPROVAL_DB, load_risk_policy, review_approval, start_approval
+from .approval import APPROVAL_DB, load_risk_policy, read_risk_policy, review_approval, start_approval
 from .checks import CHECK_PROFILES, load_check_config, run_configured_checks, run_contract_checks
 from .git_input import InputError, prepare_review, resolve_commit, resolve_repository
 from .context import collect_context
@@ -54,7 +54,8 @@ def main() -> int:
     parser.add_argument("--non-interactive", action="store_true", help="主图只保存人工处理检查点，不在终端提问")
     parser.add_argument("--interactive", action="store_true", help="从已有的人工检查点继续终端交互")
     parser.add_argument("--decisions", help="恢复人工处理时提交的 JSON 文件，省略则只查看状态")
-    parser.add_argument("--risk-policy", help="在主图启用风险审批，使用调用者提供的策略 JSON")
+    parser.add_argument("--risk-policy", help="在主图或 Gitee 合并预检启用风险审批，使用调用者提供的策略 JSON")
+    parser.add_argument("--require-ci", action="append", metavar="CHECK", help="合并预检所需的 Gitee Check Run 名称，可重复")
     parser.add_argument("--author", help="启用风险审批时提供的本地作者标识")
     parser.add_argument("--approval-file", help="审批 JSON 文件，省略则只查看状态")
     parser.add_argument("--re-review", metavar="REVIEW_JSON", help="用旧主图报告的 head 作为 base，对新提交增量复审")
@@ -95,10 +96,16 @@ def main() -> int:
         ))
     ):
         parser.error("--re-review 需要 --review-pipeline 和 --gitee-pr，或显式提供 --head 和 --intent。")
-    if (args.risk_policy is None) != (args.author is None) or (
+    if args.merge_preflight:
+        if args.author is not None:
+            parser.error("--merge-preflight 使用 Gitee PR 作者身份，请省略 --author。")
+    elif (args.risk_policy is None) != (args.author is None) or (
         args.risk_policy is not None and not (args.review_pipeline or args.push_repair)
     ):
         parser.error("--risk-policy 和 --author 需要同时用于 --review-pipeline 或 --push-repair。")
+    if args.require_ci and (not args.merge_preflight or len(set(args.require_ci)) != len(args.require_ci)
+                            or any(not name.strip() or name != name.strip() for name in args.require_ci)):
+        parser.error("--require-ci 需要与 --merge-preflight 一起使用，并提供不重复的检查名称。")
     if args.approval_file is not None and args.review_approval is None:
         parser.error("--approval-file 需要与 --review-approval 一起使用。")
     if args.human_review and not args.review_pipeline:
@@ -154,16 +161,20 @@ def main() -> int:
             print(json.dumps(snapshot, ensure_ascii=False, indent=2))
             return 3 if snapshot["review_gate"]["status"] == "blocked" else 0
         config = load_check_config(args.checks_config) if args.checks_config is not None else None
-        risk = load_risk_policy(args.risk_policy, args.author) if args.risk_policy is not None else None
         if args.merge_preflight:
-            from .gitee_pr import load_gitee_pr
+            from .gitee_pr import load_gitee_pr_snapshot
             from .merge_preflight import run_merge_preflight
 
-            repo, pr, _ = load_gitee_pr(args.repo, args.gitee_pr)
+            policy = read_risk_policy(args.risk_policy) if args.risk_policy is not None else None
+            repo, pr, _, payload = load_gitee_pr_snapshot(args.repo, args.gitee_pr)
+            user = payload.get("user")
+            author = user.get("login") if isinstance(user, dict) else None
             directory = create_report_dir(args.reports_dir)
-            result = run_merge_preflight(repo, pr, directory, config=config)
+            result = run_merge_preflight(repo, pr, directory, config=config, required_ci=args.require_ci,
+                                         risk_policy=policy, author=author)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0 if result["status"] == "passed" else 3
+        risk = load_risk_policy(args.risk_policy, args.author) if args.risk_policy is not None else None
         if args.run_checks:
             repo = resolve_repository(args.repo)
             head_sha = resolve_commit(repo, args.head)

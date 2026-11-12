@@ -5,8 +5,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .checks import CheckConfig, run_configured_checks, run_contract_checks
-from .gitee_pr import GiteePullRequest, load_gitee_pr
+from .gitee_pr import GiteePullRequest, load_gitee_pr_snapshot
 from .git_input import InputError, decode_text, run_git
+from .platform_gate import gitee_ci_gate, gitee_platform_gate, gitee_risk_gate
 
 
 def _merge_preview(repo: Path, pr: GiteePullRequest, run_id: str) -> dict:
@@ -44,19 +45,21 @@ def _merge_preview(repo: Path, pr: GiteePullRequest, run_id: str) -> dict:
 # _merge_preview：在临时工作区试合并，保留冲突路径或可追溯的本地组合提交。
 
 
-def _check_pr_version(repo: str, pr: GiteePullRequest) -> dict:
+def _check_pr_version(repo: str, pr: GiteePullRequest) -> tuple[dict, dict | None]:
     try:
-        _, latest, _ = load_gitee_pr(repo, pr["number"])
+        _, latest, _, payload = load_gitee_pr_snapshot(repo, pr["number"])
     except InputError as exc:
-        return {"status": "error", "error": str(exc)}
+        return {"status": "error", "error": str(exc)}, None
     if latest != pr:
         changed = {key: {"checked": pr[key], "current": latest[key]} for key in pr if latest[key] != pr[key]}
-        return {"status": "changed", "changed": changed}
-    return {"status": "current"}
+        return {"status": "changed", "changed": changed}, None
+    return {"status": "current"}, payload
 # _check_pr_version：在检查后重读 Gitee PR，识别期间变化的提交、分支或状态。
 
 
-def run_merge_preflight(repo: str, pr: GiteePullRequest, directory: Path, *, config: CheckConfig | None = None) -> dict:
+def run_merge_preflight(repo: str, pr: GiteePullRequest, directory: Path, *, config: CheckConfig | None = None,
+                        required_ci: list[str] | None = None, risk_policy: dict | None = None,
+                        author: object = None) -> dict:
     path = directory / "merge-preflight.json"
     result = {"review_id": directory.name, "report_kind": "merge_preflight", "repo": repo, "gitee_pr": pr,
               "checks": {"build": "not_run", "tests": "not_run"}, "version_check": {"status": "not_run"},
@@ -79,10 +82,19 @@ def run_merge_preflight(repo: str, pr: GiteePullRequest, directory: Path, *, con
         state = {"repo": repo, "head_sha": head}
         result.update(run_contract_checks(state) if config is None else run_configured_checks(state, config=config))
         blockers.extend({"source": "automated_checks", **item} for item in result["check_gate"]["blockers"])
-        version = _check_pr_version(repo, pr)
+        if required_ci:
+            result["gitee_ci"] = gitee_ci_gate(pr, required_ci)
+            blockers.extend(result["gitee_ci"]["blockers"])
+        if risk_policy is not None:
+            result["risk_approval"] = gitee_risk_gate(repo, pr, head, risk_policy, author)
+            blockers.extend(result["risk_approval"]["blockers"])
+        version, platform = _check_pr_version(repo, pr)
         result["version_check"] = version
         if version["status"] != "current":
             blockers.append({"source": "pull_request_version", "reason": version["status"]})
+        if platform is not None and (required_ci or risk_policy is not None):
+            result["gitee_platform"] = gitee_platform_gate(platform)
+            blockers.extend(result["gitee_platform"]["blockers"])
 
     status = "blocked" if blockers else "passed"
     result["status"] = status

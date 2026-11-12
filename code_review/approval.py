@@ -40,7 +40,7 @@ def _identity(value: object) -> str:
 # _identity：归一化本地人员标识，避免大小写不同导致重复计票。
 
 
-def load_risk_policy(path: str, author: str) -> tuple[dict, str]:
+def read_risk_policy(path: str) -> dict:
     policy = _read_object(path)
     if set(policy) != set(PATH_FIELDS + IDENTITY_FIELDS):
         raise InputError("风险配置需要 low_risk_paths、sensitive_paths、high_risk_paths、trusted_authors 和 reviewers。")
@@ -56,7 +56,12 @@ def load_risk_policy(path: str, author: str) -> tuple[dict, str]:
             raise InputError(f"{field} 只接受 Git 仓库相对路径模式。")
         if len(set(policy[field])) != len(policy[field]):
             raise InputError(f"{field} 包含重复项。")
-    return policy, _identity(author)
+    return policy
+# read_risk_policy：从本地读取并校验路径规则与人员名单。
+
+
+def load_risk_policy(path: str, author: str) -> tuple[dict, str]:
+    return read_risk_policy(path), _identity(author)
 # load_risk_policy：校验由调用者提供的路径规则、人员名单和作者标识。
 
 

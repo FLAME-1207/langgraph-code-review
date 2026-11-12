@@ -8,7 +8,8 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
 from code_review.__main__ import main
 from code_review.checks import load_check_config, run_configured_checks
@@ -58,9 +59,10 @@ class MergePreflightTests(unittest.TestCase):
                 "head": {"ref": "source", "sha": source, "repo": {"full_name": "example/preflight"}}}
     # _payload：用指定版本构造 Gitee API 的 PR 元数据。
 
-    def _invoke(self, original: dict, config: str, *, latest: dict | None = None) -> tuple[int, dict, int]:
+    def _invoke(self, original: dict, config: str, *, latest: dict | None = None,
+                flags: tuple[str, ...] = ()) -> tuple[int, dict, int]:
         argv = ["code_review", "--repo", str(self._repo), "--gitee-pr", "3", "--merge-preflight",
-                "--checks-config", config, "--reports-dir", str(self._root / "reports")]
+                "--checks-config", config, "--reports-dir", str(self._root / "reports"), *flags]
         output = io.StringIO()
         with patch("sys.argv", argv), patch("code_review.gitee_pr._read_pr", side_effect=[original, latest or original]) as api, \
                 patch("code_review.__main__._make_model_client", side_effect=AssertionError("预检无需模型")), \
@@ -139,3 +141,87 @@ class MergePreflightTests(unittest.TestCase):
         self.assertEqual(result["merge_preview"]["commit_sha"], target)
         self.assertEqual(result["check_gate"]["head_sha"], target)
     # test_source_already_in_target_uses_target_tree：目标已包含源提交时直接检查目标树。
+
+    def _policy(self, *, high_risk: bool = False) -> str:
+        path = self._root / "risk-policy.json"
+        path.write_text(json.dumps({
+            "low_risk_paths": [], "sensitive_paths": ["source.txt"],
+            "high_risk_paths": ["source.txt"] if high_risk else ["target.txt"],
+            "trusted_authors": ["Maintainer"], "reviewers": ["Alice", "Bob"],
+        }), encoding="utf-8")
+        return str(path)
+    # _policy：准备风险策略，区分 PR 改动与目标分支独立改动。
+
+    def _platform_payload(self, target: str, source: str, *, ready: bool = True) -> dict:
+        return {**self._payload(target, source), "user": {"login": "Maintainer"},
+                "can_merge_check": ready, "mergeable": True,
+                "assignees": [{"login": "Alice", "accept": True}],
+                "testers": [{"login": "Bob", "accept": ready}]}
+    # _platform_payload：模拟 Gitee 当前的作者、原生审查和准入字段。
+
+    def _platform_api(self, runs: dict[str, list], comments: list[dict]) -> Mock:
+        def request(path: str, *, response_type: type = dict):
+            url = urlsplit(path)
+            query = parse_qs(url.query)
+            if url.path.endswith("/check-runs"):
+                items = runs.get(query["check_name"][0], [])
+                self.assertEqual(query["filter"], ["all"])
+                return {"check_runs": items, "total_count": len(items)}
+            self.assertTrue(url.path.endswith("/pulls/3/comments"))
+            self.assertIs(response_type, list)
+            return comments
+        # request：模拟分页后的 Gitee CI 和评论接口，校验真实请求形状。
+
+        return Mock(side_effect=request)
+    # _platform_api：只替换平台 HTTP 结果，保留门禁和参数处理。
+
+    def test_platform_gate_passes_with_current_ci_and_versioned_approval(self) -> None:
+        target = self._commit("target", self._base, "target.txt", "high-risk-target-only")
+        source = self._commit("source", self._base, "source.txt", "sensitive-source")
+        ci = {"id": 7, "name": "cpp", "head_sha": source, "status": "completed", "conclusion": "success"}
+        approval = {"id": 4, "user": {"login": "Alice"}, "body": f"/approve-merge {source} {target}"}
+        platform = self._platform_api({"cpp": [ci]}, [approval])
+        flags = ("--risk-policy", self._policy(), "--require-ci", "cpp")
+        with patch("code_review.gitee_pr._request_pr_api", platform):
+            code, result, _ = self._invoke(self._platform_payload(target, source), self._checks("print('build')"), flags=flags)
+        self.assertEqual((code, result["status"]), (0, "passed"))
+        self.assertEqual(result["gitee_platform"]["accepted_testers"], ["Bob"])
+        self.assertEqual(result["gitee_ci"]["checks"], [{**ci}])
+        self.assertEqual(result["risk_approval"]["risk"]["author"], "maintainer")
+        self.assertEqual(result["risk_approval"]["risk"]["tier"], "medium")
+        self.assertEqual(result["risk_approval"]["approvals"], [{"reviewer": "alice", "comment_id": 4}])
+        self.assertIn(f"/commits/{source}/check-runs?", platform.call_args_list[0].args[0])
+    # test_platform_gate_passes_with_current_ci_and_versioned_approval：通过真实入口核对身份、版本和风险范围。
+
+    def test_missing_pending_and_stale_evidence_cannot_pass_merge_gate(self) -> None:
+        target = self._commit("target", self._base, "target.txt", "target-new")
+        source = self._commit("source", self._base, "source.txt", "source-new")
+        success = {"id": 1, "head_sha": source, "status": "completed", "conclusion": "success"}
+        runs = {
+            "pending": [{**success, "name": "pending"}, {**success, "name": "pending", "id": 2, "status": "queued"}],
+            "stale": [{**success, "name": "stale", "head_sha": self._base}],
+            "failed": [{**success, "name": "failed", "conclusion": "failure"}],
+        }
+        pair = f"{source} {target}"
+        comments = [
+            {"id": 2, "user": {"login": "alice"}, "body": f"/approve-merge {pair}"},
+            {"id": 3, "user": {"login": "ALICE"}, "body": f"/approve-merge {pair}"},
+            {"id": 4, "user": {"login": "bob"}, "body": f"/approve-merge {source} {self._base}"},
+            {"id": 5, "user": {"login": "stranger"}, "body": f"/approve-merge {pair}"},
+            {"id": 6, "user": {"login": "bob"}, "body": f"/approve-merge {pair}"},
+            {"id": 7, "user": {"login": "bob"}, "body": f"/revoke-merge {pair}"},
+        ]
+        flags = ("--risk-policy", self._policy(high_risk=True), *(
+            argument for name in ("pending", "stale", "failed", "missing") for argument in ("--require-ci", name)
+        ))
+        with patch("code_review.gitee_pr._request_pr_api", self._platform_api(runs, comments)):
+            code, result, _ = self._invoke(self._platform_payload(target, source, ready=False),
+                                           self._checks("print('build')"), flags=flags)
+        self.assertEqual((code, result["status"]), (3, "blocked"))
+        self.assertEqual(result["checks"], {"build": "passed", "tests": "passed"})
+        self.assertEqual([item["reason"] for item in result["gitee_ci"]["blockers"]],
+                         ["not_completed", "head_mismatch", "not_successful", "missing"])
+        self.assertEqual(result["risk_approval"]["approvals"], [{"reviewer": "alice", "comment_id": 3}])
+        self.assertEqual(result["risk_approval"]["remaining_approvals"], 1)
+        self.assertIn({"source": "gitee_platform", "reason": "not_ready"}, result["merge_gate"]["blockers"])
+    # test_missing_pending_and_stale_evidence_cannot_pass_merge_gate：防止旧检查、未完成检查、撤销票和重复票放行。
