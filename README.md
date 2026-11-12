@@ -714,3 +714,15 @@ read -rp '输入要修复的候选 ID: ' FINDING_ID
 运行摘要 `status: pushed` 表示已更新 PR 源分支。核对 Gitee 的新源提交、`repair_head_sha` 和复审的 `review_gate.head_sha` 是否相同。`pr-repair.json` 记录补丁、复审结果和本地提交引用。若门禁阻塞，结果为 `blocked`，可在对应 `review.json` 查看原因。若为 `push_unconfirmed`，先用 Gitee 当前源提交核对推送结果。
 
 使用自定义检查时传入原来的 `--checks-config`。原报告启用的独立安全评审会在修复提交上重跑。原报告启用了风险审批时，提供本轮 `--risk-policy` 和 `--author`，程序为新版本生成单独的审批记录。WebHook 服务运行期间，推送事件仍会触发服务端复审与评论回写。
+
+## 阶段四第 4 步 · 合并预检
+
+使用 `--merge-preflight` 读取 Gitee PR 当前的源提交和目标提交，在隔离 Git 工作区试合并。干净合并会生成本地组合提交，构建和测试都绑定其哈希。冲突时记录文件路径，跳过构建和测试。目标提交已经包含源提交时直接检查目标树。
+
+```bash
+cd /home/py/langgraph-code-review
+.venv/bin/python -m code_review --repo . --gitee-pr 5 \
+  --merge-preflight --checks-profile contract
+```
+
+其它仓库使用各自的 `--checks-config`。检查结束后程序重新读取 PR，期间源提交或目标提交发生变化会阻塞本次门禁。报告 `merge-preflight.json` 保留源和目标哈希、组合提交、构建测试和阻塞原因。退出码 `0` 表示预检通过，`3` 表示阻塞。命令无需模型密钥，组合提交保留在本地的 `refs/code-review/merge-preflight/`。

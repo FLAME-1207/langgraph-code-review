@@ -39,6 +39,7 @@ def main() -> int:
     mode.add_argument("--review-tools", action="store_true", help="按需仓库查阅，最多4次模型/6次工具调用")
     mode.add_argument("--review-parallel", action="store_true", help="两路并行发现，共用4次模型/6次工具调用上限")
     mode.add_argument("--review-pipeline", action="store_true", help="并行发现与小组投票，最多22次模型/30次工具调用")
+    mode.add_argument("--merge-preflight", action="store_true", help="试合并 Gitee PR 的固定提交并检查组合版本")
     mode.add_argument("--verify-report", help="从已有 review.json 独立复核候选，最多8次模型/12次工具调用")
     mode.add_argument("--repair-report", metavar="REVIEW_JSON", help="从已完成人工处理的报告尝试生成一份修复补丁")
     mode.add_argument("--resume-human-review", metavar="RUN_DIR", help="查看或继续该运行目录的人工处理")
@@ -81,13 +82,17 @@ def main() -> int:
         parser.error("--repair-report 需要一个 --finding-id，提交和修改目的来自报告。")
     if args.push_repair and (args.repair_report is None or not (args.checks_profile or args.checks_config)):
         parser.error("--push-repair 需要 --repair-report 以及 --checks-profile 或 --checks-config。")
+    if args.merge_preflight and (args.gitee_pr is None or not (args.checks_profile or args.checks_config)):
+        parser.error("--merge-preflight 需要 --gitee-pr 以及 --checks-profile 或 --checks-config。")
     if args.gitee_pr is not None and (
-        args.gitee_pr <= 0 or not args.review_pipeline or not args.repo
+        args.gitee_pr <= 0 or not (args.review_pipeline or args.merge_preflight) or not args.repo
         or args.base is not None or args.head is not None or args.finding_id
     ):
-        parser.error("--gitee-pr 需要正整数、--repo 和 --review-pipeline，版本由 PR 决定。")
-    if args.re_review is not None and args.gitee_pr is None and (
-        not args.review_pipeline or not args.head or not args.intent or args.base is not None or args.finding_id
+        parser.error("--gitee-pr 需要正整数、--repo 和 --review-pipeline 或 --merge-preflight，版本由 PR 决定。")
+    if args.re_review is not None and (
+        not args.review_pipeline or (args.gitee_pr is None and (
+            not all((args.head, args.intent)) or args.base is not None or args.finding_id
+        ))
     ):
         parser.error("--re-review 需要 --review-pipeline 和 --gitee-pr，或显式提供 --head 和 --intent。")
     if (args.risk_policy is None) != (args.author is None) or (
@@ -102,10 +107,12 @@ def main() -> int:
         parser.error("--decisions 需要与 --resume-human-review 一起使用。")
     if args.security_review and not (args.review_pipeline or args.push_repair):
         parser.error("--security-review 需要与 --review-pipeline 或 --push-repair 一起使用。")
-    if args.checks_profile and not (args.review_pipeline or args.push_repair):
-        parser.error("--checks-profile 需要与 --review-pipeline 或 --push-repair 一起使用。")
-    if args.checks_config is not None and not (args.review_pipeline or args.push_repair or args.run_checks == "configured"):
-        parser.error("--checks-config 需要与 --run-checks、--review-pipeline 或 --push-repair 一起使用。")
+    if args.checks_profile and not (args.review_pipeline or args.push_repair or args.merge_preflight):
+        parser.error("--checks-profile 需要与 --review-pipeline、--push-repair 或 --merge-preflight 一起使用。")
+    if args.checks_config is not None and not (
+        args.review_pipeline or args.push_repair or args.merge_preflight or args.run_checks == "configured"
+    ):
+        parser.error("--checks-config 需要与 --run-checks、--review-pipeline、--push-repair 或 --merge-preflight 一起使用。")
     if args.run_checks == "configured" and args.checks_config is None:
         parser.error("未指定预设时，--run-checks 需要 --checks-config。")
     if args.resume_human_review is not None or args.review_approval is not None:
@@ -148,6 +155,15 @@ def main() -> int:
             return 3 if snapshot["review_gate"]["status"] == "blocked" else 0
         config = load_check_config(args.checks_config) if args.checks_config is not None else None
         risk = load_risk_policy(args.risk_policy, args.author) if args.risk_policy is not None else None
+        if args.merge_preflight:
+            from .gitee_pr import load_gitee_pr
+            from .merge_preflight import run_merge_preflight
+
+            repo, pr, _ = load_gitee_pr(args.repo, args.gitee_pr)
+            directory = create_report_dir(args.reports_dir)
+            result = run_merge_preflight(repo, pr, directory, config=config)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0 if result["status"] == "passed" else 3
         if args.run_checks:
             repo = resolve_repository(args.repo)
             head_sha = resolve_commit(repo, args.head)
