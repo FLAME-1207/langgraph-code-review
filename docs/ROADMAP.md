@@ -171,7 +171,7 @@
 
 ## 6. 当前下一步
 
-公网 HTTPS 已转发到 Ubuntu 的 WebHook 接收端。下一步在 Gitee 配置回调并验证测试投递，再用独立测试 PR 验收新建、推送修复分别触发首次评审和增量复审，并核对两条评论的提交哈希。[直接投递验收](../README.md#验收-gitee-直接投递)
+公网 HTTPS 曾成功转发到 Ubuntu 的 WebHook 接收端，首次 Gitee 测试投递后复查发现旧临时域名无法解析。恢复公网入口并更新 Gitee 回调后，再用独立测试 PR 验收新建、推送修复分别触发首次评审和增量复审，并核对两条评论的提交哈希。[直接投递验收](../README.md#验收-gitee-直接投递)
 
 ## 7. 交付与验证记录
 
@@ -270,6 +270,7 @@
 | WebHook 接收端监听排查（2026-11-12） | 重连 Ubuntu 后检查隧道进程及 `127.0.0.1:8765` | `cloudflared` 进程仍在，接收端端口返回 `Connection refused`。先恢复 WebHook 服务，再复查原临时 HTTPS 地址 |
 | WebHook 公网转发检查（2026-11-12） | 恢复 Ubuntu 接收端后，对公网 HTTPS 回调路径发送 GET | 接收端返回预期的 `501 Unsupported method ('GET')`，确认转发抵达 Python 服务。Gitee 的 POST 投递和 PR 事件仍待验收 |
 | Gitee 首次测试投递（2026-11-12） | Gitee 在 11:18 记录测试请求，显示 `-2`、响应时间 `0s` | 已提供的 Python 服务日志只有 10:21 的 GET，未见对应 POST。待同步复查本机和公网入口，并核对 Gitee 配置和投递详情 |
+| WebHook 本机与公网复查（2026-11-12） | Ubuntu 在 11:20 分别对本机和原公网地址发送 GET | 本机仍返回 `501 Unsupported method ('GET')`，旧公网域名在 Ubuntu 返回 `curl: (6) Could not resolve host`。待核对当前隧道地址并恢复 Gitee 测试投递 |
 
 ## 8. 更新约定
 
