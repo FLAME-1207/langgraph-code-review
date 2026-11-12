@@ -20,21 +20,21 @@ def _ask(prompt: str) -> str:
 # _ask：从终端读取选择，将提示留在标准错误以保持 JSON 输出可解析。
 
 
-def _collect_decisions(human: dict) -> tuple[dict, str | None] | None:
+def _collect_decisions(human: dict, *, auto_repair: bool = False) -> tuple[dict, str | None] | None:
     decisions = []
     repairs = []
     for item in human["candidates"]:
         finding_id = item["id"]
-        ordinary = finding_id.startswith("F")
+        offer_patch = finding_id.startswith("F") and not auto_repair
         print(f"\n{finding_id} {item['title']!r}（{item['path']!r}:{item['start_line']}）", file=sys.stderr)
         print(f"影响　{item['impact']!r}\n证据　{item['evidence'][:500]!r}", file=sys.stderr)
-        choices = "y 尝试 AI 修复，c 确认，r 驳回，回车稍后处理" if ordinary else "c 确认，r 驳回，回车稍后处理"
+        choices = "y 尝试 AI 修复，c 确认，r 驳回，回车稍后处理" if offer_patch else "c 确认，r 驳回，回车稍后处理"
         while True:
-            question = "是否让 AI 尝试修复？" if ordinary else "如何处理这条安全候选？"
+            question = "是否让 AI 尝试修复？" if offer_patch else "如何处理这条候选？"
             choice = _ask(f"{question} [{choices}] ").lower()
             if choice in ("", "n", "q"):
                 return None
-            if choice in ({"y", "c", "r"} if ordinary else {"c", "r"}):
+            if choice in ({"y", "c", "r"} if offer_patch else {"c", "r"}):
                 break
         if choice == "r":
             reason = ""
@@ -49,7 +49,7 @@ def _collect_decisions(human: dict) -> tuple[dict, str | None] | None:
         decisions.append({"finding_id": finding_id, "action": action, "reason": reason})
 
     default_reviewer = getuser()
-    reviewer = _ask(f"评审人 [{default_reviewer}]：") or default_reviewer
+    reviewer = default_reviewer if auto_repair else _ask(f"评审人 [{default_reviewer}]：") or default_reviewer
     selected = None
     if repairs:
         selected = repairs[0]
@@ -64,12 +64,13 @@ def _collect_decisions(human: dict) -> tuple[dict, str | None] | None:
 # _collect_decisions：逐条收集人工选择，并在多条待修问题中选定本轮的候选编号。
 
 
-def interact_with_human_review(human: dict, directory: Path, *, make_client, reports_root: str) -> tuple[dict, dict | None]:
+def interact_with_human_review(human: dict, directory: Path, *, make_client, reports_root: str,
+                               auto_repair: bool = False) -> tuple[dict, dict | None]:
     if human["status"] != "awaiting_human":
         return human, None
     print("\n人工处理。回车或 n 可暂停，本次尚未提交的选择会丢弃。", file=sys.stderr)
     try:
-        collected = _collect_decisions(human)
+        collected = _collect_decisions(human, auto_repair=auto_repair)
     except (EOFError, KeyboardInterrupt):
         print(file=sys.stderr)
         collected = None

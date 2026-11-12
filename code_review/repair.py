@@ -10,14 +10,14 @@ from langgraph.graph import END, START, StateGraph
 
 from .context import CPP_SUFFIXES, MAX_FILE_BYTES, read_committed_text
 from .findings import FIELDS, reject_constant, unique_object
-from .git_input import InputError, run_git
+from .git_input import InputError, resolve_commit, run_git
 from .human_review import resume_human_review
 from .model import ModelCallError
 from .tool_loop import check_request_budget
 from .verification import load_verification_input
 
 
-PROMPT_VERSION = "repair-v4"
+PROMPT_VERSION = "repair-v5"
 MAX_EDIT_BYTES = 8 * 1024
 PROMPT = """你负责修复一条已经人工处理的 C++ 问题。根据候选描述、原始改动意图和固定源码提出最小修复。
 保留原始改动意图、它定义的接口约定和无关行为。候选位置用于定位证据，修复位置应由接口约定和实际调用关系决定。
@@ -29,6 +29,7 @@ EXPLICIT_PROMPT = PROMPT + """
 只能修改指定目标。只输出一个 JSON 对象，字段为 old_text、new_text、reason。无法修复时令 old_text 和 new_text 为空并说明原因。"""
 AUTO_PROMPT = PROMPT + """
 从 files 中选择修复这条问题所需的文件。仅在修复需要同步改动时选择多个文件。
+若提供 previous_attempt，参考其中的失败原因，按 files 中的当前源码重新拟定修复。
 只输出一个 JSON 对象，字段为 edits、reason。edits 是数组，每项字段为 target、old_text、new_text。
 target 必须是 files 中的完整仓库相对路径，每个路径只能出现一次。无法修复时返回空数组并说明原因。"""
 
@@ -59,7 +60,7 @@ def _repair_messages(prompt: str, material: dict) -> list[dict]:
 # _repair_messages：用结构化材料构造修复请求。
 
 
-def _automatic_sources(source: dict, finding: dict, material: dict) -> dict[str, str]:
+def _automatic_sources(source: dict, finding: dict, material: dict, head_sha: str) -> dict[str, str]:
     snapshot = source["snapshot"]
     paths = [finding["path"]]
     records = source["source_verifications"]
@@ -77,7 +78,7 @@ def _automatic_sources(source: dict, finding: dict, material: dict) -> dict[str,
     for path in dict.fromkeys(paths):
         if not _is_repair_path(path):
             continue
-        content = read_committed_text(Path(snapshot["repo"]), snapshot["head_sha"], path)
+        content = read_committed_text(Path(snapshot["repo"]), head_sha, path)
         if content is None:
             continue
         expanded = {**sources, path: content}
@@ -92,7 +93,8 @@ def _automatic_sources(source: dict, finding: dict, material: dict) -> dict[str,
 # _automatic_sources：从候选位置和本条复核的 head 证据收集预算内的修复文件。
 
 
-def load_repair_input(report_path: str, repo: str | None, finding_id: str, target: str | None = None) -> RepairState:
+def load_repair_input(report_path: str, repo: str | None, finding_id: str, target: str | None = None, *,
+                      repair_head: str | None = None, feedback: dict | None = None) -> RepairState:
     if target is not None and not _is_repair_path(target):
         raise InputError("修复目标必须是仓库内已有的 C++ 文件，使用可移植的相对路径。")
     if re.fullmatch(r"F[0-9]+", finding_id) is None:
@@ -111,8 +113,14 @@ def load_repair_input(report_path: str, repo: str | None, finding_id: str, targe
     if (len(candidates) != 1 or any(candidates[0].get(field) != finding[field] for field in FIELDS)
             or not action or action["action"] not in {"confirm", "request_fix"}):
         raise InputError("目标候选需要同一 head 的人工确认或要求修复记录。")
+    original_head = snapshot["head_sha"]
+    head_sha = original_head if repair_head is None else resolve_commit(Path(snapshot["repo"]), repair_head)
+    if head_sha != original_head and original_head.encode() not in run_git(
+        Path(snapshot["repo"]), "merge-base", "--all", original_head, head_sha, allow_no_matches=True,
+    ).splitlines():
+        raise InputError("连续修复必须基于人工确认版本或它的后继提交。")
     request = {
-        "repo": snapshot["repo"], "head_sha": snapshot["head_sha"], "target": target,
+        "repo": snapshot["repo"], "head_sha": head_sha, "target": target,
         "source_report": source["source_report"], "source_report_sha256": source["source_report_sha256"],
         "source_review_id": source["source_review_id"], "finding_id": finding_id,
         "human_decision": {**action, "reviewer": decision["reviewer"]}, "prompt_version": PROMPT_VERSION,
@@ -121,18 +129,21 @@ def load_repair_input(report_path: str, repo: str | None, finding_id: str, targe
         "candidate": {field: finding[field] for field in sorted(FIELDS)},
         "intent": snapshot["intent"], "review_rules": snapshot["review_rules"],
     }
+    if repair_head is not None:
+        request["authorization_head_sha"] = original_head
+    if feedback:
+        material["previous_attempt"] = feedback
     if target is None:
-        sources = _automatic_sources(source, finding, material)
+        sources = _automatic_sources(source, finding, material, head_sha)
         messages = _repair_messages(AUTO_PROMPT, {**material, "files": sources})
     else:
-        content = read_committed_text(Path(snapshot["repo"]), snapshot["head_sha"], target)
+        content = read_committed_text(Path(snapshot["repo"]), head_sha, target)
         if content is None:
             raise InputError("固定 head 中找不到指定的修复文件。")
         sources = {target: content}
         material.update(target=target, target_content=content)
         if target != finding["path"]:
-            material["candidate_file_content"] = next(item["head_content"] for item in snapshot["source_context"]
-                                                      if item["path"] == finding["path"])
+            material["candidate_file_content"] = read_committed_text(Path(snapshot["repo"]), head_sha, finding["path"])
         messages = _repair_messages(EXPLICIT_PROMPT, material)
     check_request_budget(messages, with_tools=False)
     return {"request": request, "sources": sources, "messages": messages}

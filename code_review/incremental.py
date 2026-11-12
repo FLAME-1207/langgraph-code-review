@@ -152,13 +152,16 @@ def recheck_issues(state: dict, *, source: dict, client) -> dict:
         raise InputError("主图中的固定版本与增量复审输入不符。")
     repo = Path(state["repo"])
     model_attempts = tool_attempts = 0
+    issue_count = len(source["issues"])
+    model_limit = issue_count * PER_CANDIDATE_MODEL_CALLS if source.get("repair_loop") else MAX_VERIFICATION_MODEL_CALLS
+    tool_limit = issue_count * PER_CANDIDATE_TOOL_CALLS if source.get("repair_loop") else MAX_VERIFICATION_TOOL_CALLS
     issues = []
     for item in source["issues"]:
         finding = item["finding"]
         result = None
         outcome, reason = "unresolved", "新提交无源码差异，旧问题仍待处理。"
         if state["changed_files"]:
-            remaining = MAX_VERIFICATION_MODEL_CALLS - model_attempts
+            remaining = model_limit - model_attempts
             reason = "旧问题复审预算已用完。"
             if remaining > 0:
                 context = {**state, "coverage": "changed_files_only"}
@@ -173,7 +176,7 @@ def recheck_issues(state: dict, *, source: dict, client) -> dict:
                     reason = str(exc)
                 else:
                     result = verify_candidate(context, finding, client, min(PER_CANDIDATE_MODEL_CALLS, remaining),
-                                              min(PER_CANDIDATE_TOOL_CALLS, MAX_VERIFICATION_TOOL_CALLS - tool_attempts),
+                                              min(PER_CANDIDATE_TOOL_CALLS, tool_limit - tool_attempts),
                                               system_prompt=PROMPT)
                     model_attempts += result["model_attempts"]
                     tool_attempts += result["tool_attempts"]

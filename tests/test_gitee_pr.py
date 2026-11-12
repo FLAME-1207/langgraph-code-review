@@ -303,3 +303,86 @@ class GiteePullRequestTests(unittest.TestCase):
         self.assertEqual(self._git(self._remote, "rev-parse", "refs/heads/change"),
                          self._git(self._fixture, "rev-parse", "guarded-head"))
     # test_pr_repair_lease_protects_a_concurrently_updated_branch：验证 API 未看到并发更新时 Git 仍保护源分支。
+
+    def _auto_model(self, original_head: str, candidates: list[dict], *, unavailable: bool = False):
+        def complete(messages, tools=None):
+            system = messages[0]["content"]
+            material = json.loads(messages[1]["content"])
+            if "你负责修复" in system:
+                if unavailable:
+                    return {**response(), "raw_response": '{"edits":[],"reason":"证据不足"}'}
+                if material["candidate"]["title"] == CANDIDATE["title"]:
+                    edit = {"target": "caller.cpp", "old_text": OLD_LINE, "new_text": NEW_LINES}
+                else:
+                    edit = {"target": "label.cpp", "old_text": '        return "bad";', "new_text": '        return "custom";'}
+                self.assertIn(edit["old_text"], material["files"][edit["target"]])
+                return {**response(), "raw_response": json.dumps({"edits": [edit], "reason": "修复已确认候选"})}
+            if "本工作者的审查侧重点" in system:
+                return response(findings=candidates if material["head_sha"] == original_head else [])
+            if "candidate" not in material:
+                return {**response(), "raw_response": '{"queries":[],"reason":"现有材料足够"}'}
+            if len(messages) == 2:
+                return response(calls=[CALLER_LOOKUP])
+            head = material["head_sha"]
+            if material["candidate"]["title"] == CANDIDATE["title"]:
+                source = self._git(self._repo, "show", f"{head}:caller.cpp").splitlines()
+                fixed = OLD_LINE not in source
+                end_line = 11 if fixed else 7
+                evidence = {"version": "head", "path": "caller.cpp", "start_line": 7, "end_line": end_line,
+                            "quote": "\n".join(source[6:end_line])}
+            else:
+                source = self._git(self._repo, "show", f"{head}:label.cpp").splitlines()
+                fixed = source[3] == '        return "custom";'
+                evidence = {"version": "head", "path": "label.cpp", "start_line": 4, "end_line": 4, "quote": source[3]}
+            return vote_response("rejected" if fixed else "confirmed", [evidence])
+        # complete：离线模型逐项生成补丁，并根据真实提交中的代码投票。
+
+        return Mock(side_effect=complete)
+    # _auto_model：模拟不同候选的独立补丁或模型无法提出修复。
+
+    @unittest.skipUnless(start_human_review is not None and shutil.which("g++"), "需要人工检查点与 g++")
+    def test_auto_repair_keeps_local_progress_and_pushes_after_all_confirmed_issues(self) -> None:
+        self._git(self._fixture, "checkout", "-b", "two-issues", "plain-head")
+        label = self._fixture / "label.cpp"
+        label.write_bytes(label.read_bytes().replace(b'"custom"', b'"bad"'))
+        self._git(self._fixture, "commit", "-am", "Break custom label length")
+        self._git(self._fixture, "push", str(self._remote), "two-issues:refs/pull/7/head", "two-issues:refs/heads/change")
+        start = self._git(self._fixture, "rev-parse", "two-issues")
+        second = {**CANDIDATE, "title": "自定义标签长度错误", "start_line": 4, "end_line": 4,
+                  "evidence": '        return "bad";', "trigger": "custom=true", "impact": "自定义标签长度为 3",
+                  "suggested_fix": "恢复约定的自定义标签"}
+        model = self._auto_model(start, [CANDIDATE, second])
+        with patch("sys.stdin", io.StringIO("c\nc\n")) as terminal, patch.object(terminal, "isatty", return_value=True):
+            code, summary, stderr = self._invoke(model, version="two-issues", args=("--auto-repair", "--checks-profile", "contract"))
+        self.assertEqual(code, 0, summary)
+        self.assertNotIn("评审人 [", stderr)
+        repair = summary["repair"]
+        self.assertEqual(repair["status"], "pushed")
+        first, final = repair["attempts"]
+        self.assertEqual(first["status"], "progress")
+        self.assertEqual(first["review"]["checks"]["tests"], "failed")
+        self.assertEqual(final["base_sha"], first["repair_head_sha"])
+        self.assertEqual(final["status"], "passed")
+        head = repair["repair_head_sha"]
+        self.assertEqual(self._git(self._remote, "rev-parse", "refs/heads/change"), head)
+        self.assertEqual(self._git(self._remote, "rev-parse", f"{head}^^"), start)
+        self.assertEqual(repair["remaining_issues"], [])
+        self.assertEqual([item["outcome"] for item in repair["review"]["issues"]], ["resolved", "resolved"])
+    # test_auto_repair_keeps_local_progress_and_pushes_after_all_confirmed_issues：只确认一次并累计两个独立修复。
+
+    @unittest.skipUnless(start_human_review is not None and shutil.which("g++"), "需要人工检查点与 g++")
+    def test_auto_repair_stops_when_confirmed_issue_cannot_be_fixed(self) -> None:
+        start = self._git(self._fixture, "rev-parse", "plain-head")
+        model = self._auto_model(start, [CANDIDATE], unavailable=True)
+        with patch("sys.stdin", io.StringIO("c\n")) as terminal, patch.object(terminal, "isatty", return_value=True):
+            code, summary, _ = self._invoke(model, args=("--auto-repair", "--checks-profile", "contract"))
+        self.assertEqual(code, 3, summary)
+        repair = summary["repair"]
+        self.assertEqual(repair["status"], "unresolved")
+        self.assertEqual(repair["remaining_issues"], [f"{summary['review_id']}/F0001"])
+        self.assertEqual([item["status"] for item in repair["attempts"]], ["patch_failed", "patch_failed"])
+        attempts = [json.loads(call.args[0][1]["content"]) for call in model.call_args_list
+                    if "你负责修复" in call.args[0][0]["content"]]
+        self.assertIn("证据不足", attempts[1]["previous_attempt"]["error"])
+        self.assertEqual(self._git(self._remote, "rev-parse", "refs/heads/change"), start)
+    # test_auto_repair_stops_when_confirmed_issue_cannot_be_fixed：有限重试后保留失败原因和未解决候选。

@@ -59,9 +59,15 @@ def main() -> int:
     parser.add_argument("--re-review", metavar="REVIEW_JSON", help="用旧主图报告的 head 作为 base，对新提交增量复审")
     parser.add_argument("--repair-file", help="手动指定一个已有 C++ 文件的仓库相对路径，省略时由模型选择")
     parser.add_argument("--push-repair", action="store_true", help="在 Gitee PR 的修复提交通过检查和复审后推送源分支")
+    parser.add_argument("--auto-repair", action="store_true", help="人工确认后连续修复 Gitee PR，全部验证通过后推送")
     parser.add_argument("--finding-id", action="append", help="复核指定候选 ID，可重复此选项")
     parser.add_argument("--reports-dir", default="reports", help="审查与检查的本地运行记录根目录")
     args = parser.parse_args()
+    if args.auto_repair:
+        if (not args.review_pipeline or args.gitee_pr is None or not (args.checks_profile or args.checks_config)
+                or args.non_interactive or not sys.stdin.isatty()):
+            parser.error("--auto-repair 需要在交互终端同时启用 --review-pipeline、--gitee-pr 和构建测试配置。")
+        args.human_review = True
     if args.non_interactive and not args.human_review:
         parser.error("--non-interactive 需要与 --human-review 一起使用。")
     if args.interactive and (args.resume_human_review is None or args.decisions is not None or not sys.stdin.isatty()):
@@ -172,6 +178,9 @@ def main() -> int:
 
                 repo, pr, intent = load_gitee_pr(repo, args.gitee_pr, intent)
                 base, head = pr["merge_base_sha"], pr["head_sha"]
+                if args.auto_repair and (pr["state"] != "open" or not isinstance(pr["head_repository"], str)
+                                         or pr["head_repository"].casefold() != pr["repository"].casefold()):
+                    raise InputError("连续修复需要同仓库的开放 Gitee PR。")
             source = None
             if args.re_review is not None:
                 source = load_incremental_source(
@@ -264,7 +273,16 @@ def main() -> int:
                     if sys.stdin.isatty() and not args.non_interactive:
                         human, repair = interact_with_human_review(
                             human, directory, make_client=lambda: client, reports_root=args.reports_dir,
+                            auto_repair=args.auto_repair,
                         )
+                        if args.auto_repair and human["status"] == "completed":
+                            from .pr_repair import run_confirmed_repairs
+
+                            repair_dir = create_report_dir(args.reports_dir)
+                            print(f"修复记录目录：{repair_dir}", file=sys.stderr, flush=True)
+                            repair = run_confirmed_repairs(snapshot, human, client, repair_dir,
+                                                           checks_profile=args.checks_profile, checks_config=config,
+                                                           security=args.security_review, risk=risk)
                         if repair is not None:
                             summary["repair"] = repair
                     summary["human_review"] = human
@@ -275,6 +293,8 @@ def main() -> int:
                 summary["review_gate"] = summary["approval"]["review_gate"]
             print(json.dumps(summary, ensure_ascii=False, indent=2))
             if args.review_pipeline:
+                if args.auto_repair and "repair" in summary:
+                    return 0 if summary["repair"]["status"] in {"pushed", "no_candidates"} else 3
                 return 3 if summary["review_gate"]["status"] == "blocked" else 0
             return 0 if snapshot["status"] in {"completed", "no_changes", "no_candidates"} else 3
         elif args.graph:

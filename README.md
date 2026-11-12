@@ -668,6 +668,23 @@ git -C data/contract_repo push https://gitee.com/FLAME-1207/langgraph-code-revie
 
 ## 阶段四第 3 步 · 自动提交并推送 AI 修复
 
+### 人工确认后连续修复
+
+在 Ubuntu 交互终端预先配置 `DEEPSEEK_API_KEY` 和能推送源分支的 Git 凭据。使用 HTTPS 且终端未缓存凭据时，可在启动前配置 `GIT_ASKPASS`。同仓库 Gitee PR 可用一个命令跑首次评审、人工确认和后续修复。
+
+```bash
+cd /home/py/langgraph-code-review
+read -rp '输入 Gitee 测试 PR 编号: ' PR_NUMBER
+.venv/bin/python -m code_review --repo . --gitee-pr "$PR_NUMBER" \
+  --review-pipeline --auto-repair --checks-profile contract
+```
+
+对候选选 `c` 确认或 `r` 驳回。全部决定保存后，程序按剩余候选自动尝试修复。每次复审都回查全部原问题，同一补丁关闭的重复候选会直接跳过。程序可以在本地累积通过复核的部分修复，每条普通候选最多尝试两次，重试时带上上一轮失败原因。最后一次构建、测试、复审均通过才会推送。如果剩余问题超出支持范围或尝试用完，结果为 `unresolved`，`pr-repair.json` 保存失败原因和本地版本。
+
+终端主报告仍记录首次评审，`repair.review` 记录最终修复提交的门禁。此入口自动尝试人工确认的普通 C++ 候选，确认的安全候选或其他剩余阻塞也会出现在最终状态中。
+
+### 手动选择一条候选修复
+
 `--repair-report` 配合 `--push-repair` 使用已有 Gitee PR 报告和人工决定。AI 生成 `repair.patch` 后，程序在隔离 Git 暂存区应用该补丁并创建本地提交。构建、测试和增量复审均以这个提交为 head。旧问题全部解决且机器门禁通过后，程序再次读取 PR 状态，确认远端源分支仍指向原提交，再推送同一个修复提交。目标分支的合并由平台审批和合并流程处理。
 
 用一个新的同仓库测试 PR 验收。将样例的 `plain-head` 推到新源分支 `codex/pr-ai-repair`，在 Gitee 从该分支向已有的 `codex/pr-webhook-base` 创建 PR。
