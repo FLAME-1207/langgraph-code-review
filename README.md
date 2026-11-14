@@ -757,3 +757,23 @@ Ubuntu 服务在同仓库 PR 的固定源提交上执行 `contract` 样例构建
 第一条命令输出源提交、本地报告路径和 Gitee 检查项编号。第二条命令中，`gitee_ci.status` 应为 `passed`，检查项 ID 应一致。合并预检会另行检查组合提交及 Gitee 原生准入，启用风险策略时也会检查对应的版本审批。
 
 将 `--publish-contract-ci` 加入 Webhook 服务启动命令后，新的 PR 事件会先运行并发布源提交 CI，再进入 AI 评审。Webhook 已去重的历史任务可以用上面的单次命令补跑。每次运行另存 `contract-ci.json`，包含构建和测试日志以及发布状态。发布失败时仍可运行 AI 评审，终端日志会给出 CI 失败原因。`--checks-profile contract` 仍控制评审主图内的本地检查，两项同时启用时会分别执行。
+
+## 阶段四第 7 步 · 执行合并
+
+在原有预检命令上显式追加 `--execute-merge REVIEW_JSON`。程序核对主图评审报告的 PR 与当前源、目标提交，随后重新执行组合版本构建、平台 CI 查询、版本审批和 Gitee 原生准入检查。门禁通过后调用 Gitee 的普通合并接口。使用有合并权限的 `GITEE_TOKEN`。该操作会更新 PR 的目标分支。
+
+用 PR #5 验收时，在原审批终端沿用 `$policy`，取当时连续修复后的最终主图报告。
+
+```bash
+cd /home/py/langgraph-code-review
+git pull --ff-only
+review=$(find reports -type f -path '*/20261112T125804Z-08860c854ec7/review.json' -print -quit)
+test -f "$review" && test -f "${policy:-}" && \
+  .venv/bin/python -m code_review --repo . --gitee-pr 5 \
+    --merge-preflight --checks-profile contract --require-ci cpp-contract \
+    --risk-policy "$policy" --execute-merge "$review"
+```
+
+以 `gitee-merge.json` 的 `status: merged` 和 `verification.status: matched` 确认合并。程序会读回 Gitee PR 及目标分支，校验实际提交的父提交和文件树。若报告为 `merge_unconfirmed`，先到 Gitee 核对状态再决定下一步。合并请求超时后也会执行读回核对。
+
+Gitee 文档的合并接口没有预期源、目标 SHA 参数。最后一次版本查询和合并请求之间仍可能发生并发更新，合并后的 Git 校验可以发现这一差异。[Gitee 合并接口](https://gitee.com/api/v5/swagger#/Pull%20Requests/putV5ReposOwnerRepoPullsNumberMerge)

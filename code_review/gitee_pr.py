@@ -37,7 +37,7 @@ class GiteePullRequest(TypedDict):
 
 
 def _request_pr_api(path: str, comment: str | None = None, *, response_type: type = dict,
-                    check_run: dict | None = None) -> dict | list:
+                    check_run: dict | None = None, merge: bool = False) -> dict | list:
     """访问固定 Gitee PR API，错误中只保留状态信息。"""
     url = f"https://gitee.com/api/v5/repos/{path}"
     token = os.environ.get("GITEE_TOKEN", "").strip()
@@ -49,15 +49,20 @@ def _request_pr_api(path: str, comment: str | None = None, *, response_type: typ
         fields = check_run if check_run is not None else {"body": comment}
         headers["Content-Type"] = "application/json"
         data = json.dumps({**fields, "access_token": token}, ensure_ascii=False).encode("utf-8")
-    request = Request(url, data=data, headers=headers)
-    if token and data is None:
+    if merge:
+        if not token:
+            raise InputError("合并 Gitee PR 需要 GITEE_TOKEN。")
+        headers["Content-Type"] = "application/json"
+        data = b'{"merge_method":"merge","prune_source_branch":false,"close_related_issue":false}'
+    request = Request(url, data=data, headers=headers, method="PUT" if merge else None)
+    if token and (data is None or merge):
         request.add_unredirected_header("Authorization", f"token {token}")
     try:
         with urlopen(request, timeout=15) as response:
             response_url = response.geturl()
             raw = response.read(MAX_PR_RESPONSE_BYTES + 1)
     except HTTPError as exc:
-        hint = "请检查仓库管理员权限和令牌授权。" if check_run is not None else "请检查 PR 编号和访问权限。"
+        hint = "请检查仓库权限和令牌授权。" if check_run is not None or merge else "请检查 PR 编号和访问权限。"
         raise InputError(f"Gitee PR API 返回 HTTP {exc.code}，{hint}") from None
     except (OSError, HTTPException, ValueError):
         raise InputError("Gitee PR 请求失败，请检查网络及 GITEE_TOKEN 配置。") from None
@@ -65,6 +70,9 @@ def _request_pr_api(path: str, comment: str | None = None, *, response_type: typ
         raise InputError("Gitee PR API 返回了重定向，请检查 origin 仓库地址。")
     if len(raw) > MAX_PR_RESPONSE_BYTES:
         raise InputError("Gitee PR 响应超过 512 KiB。")
+    if merge:
+        # 合并结果由后续独立读取的 PR 状态和 Git 提交确认。
+        return {}
     try:
         payload = json.loads(raw)
     except (ValueError, RecursionError) as exc:
@@ -81,6 +89,11 @@ def _read_pr(repository: str, number: int) -> dict:
         raise InputError("Gitee 返回的 PR 编号与请求不一致。")
     return payload
 # _read_pr：从 Gitee 读取并校验指定编号的 PR 元数据。
+
+
+def request_pr_merge(pr: GiteePullRequest) -> None:
+    _request_pr_api(f"{pr['repository']}/pulls/{pr['number']}/merge", merge=True)
+# request_pr_merge：调用 Gitee 原生合并接口，保留源分支和关联 Issue 状态。
 
 
 def _read_pages(path: str, *, check_name: str | None = None) -> list[dict]:

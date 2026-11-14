@@ -56,6 +56,8 @@ def main() -> int:
     parser.add_argument("--decisions", help="恢复人工处理时提交的 JSON 文件，省略则只查看状态")
     parser.add_argument("--risk-policy", help="在主图或 Gitee 合并预检启用风险审批，使用调用者提供的策略 JSON")
     parser.add_argument("--require-ci", action="append", metavar="CHECK", help="合并预检所需的 Gitee Check Run 名称，可重复")
+    parser.add_argument("--execute-merge", metavar="REVIEW_JSON",
+                        help="评审报告和本次预检均通过后，调用 Gitee 接口合并 PR")
     parser.add_argument("--author", help="启用风险审批时提供的本地作者标识")
     parser.add_argument("--approval-file", help="审批 JSON 文件，省略则只查看状态")
     parser.add_argument("--re-review", metavar="REVIEW_JSON", help="用旧主图报告的 head 作为 base，对新提交增量复审")
@@ -106,6 +108,8 @@ def main() -> int:
     if args.require_ci and (not args.merge_preflight or len(set(args.require_ci)) != len(args.require_ci)
                             or any(not name.strip() or name != name.strip() for name in args.require_ci)):
         parser.error("--require-ci 需要与 --merge-preflight 一起使用，并提供不重复的检查名称。")
+    if args.execute_merge is not None and not (args.merge_preflight and args.require_ci and args.risk_policy):
+        parser.error("--execute-merge 需要 --merge-preflight、--require-ci 和 --risk-policy。")
     if args.approval_file is not None and args.review_approval is None:
         parser.error("--approval-file 需要与 --review-approval 一起使用。")
     if args.human_review and not args.review_pipeline:
@@ -167,11 +171,21 @@ def main() -> int:
 
             policy = read_risk_policy(args.risk_policy) if args.risk_policy is not None else None
             repo, pr, _, payload = load_gitee_pr_snapshot(args.repo, args.gitee_pr)
+            if args.execute_merge is not None:
+                from .gitee_merge import execute_gitee_merge, read_merge_review
+
+                if not os.environ.get("GITEE_TOKEN", "").strip():
+                    raise InputError("执行 Gitee 合并需要有当前 PR 合并权限的 GITEE_TOKEN。")
+                review = read_merge_review(args.execute_merge, pr)
             user = payload.get("user")
             author = user.get("login") if isinstance(user, dict) else None
             directory = create_report_dir(args.reports_dir)
             result = run_merge_preflight(repo, pr, directory, config=config, required_ci=args.require_ci,
                                          risk_policy=policy, author=author)
+            if args.execute_merge is not None:
+                result = execute_gitee_merge(result, review, directory)
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+                return 0 if result["status"] == "merged" else 3
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0 if result["status"] == "passed" else 3
         risk = load_risk_policy(args.risk_policy, args.author) if args.risk_policy is not None else None
