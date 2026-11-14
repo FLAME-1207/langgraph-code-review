@@ -740,4 +740,20 @@ cd /home/py/langgraph-code-review
 
 评论发布者来自 Gitee，每个审批人在同一版本对上只计最新决定。任何一端变更后，旧评论就不适用。启用 CI 或风险审批时，门禁还会核对 Gitee 当前的原生准入状态。报告分别列出 `gitee_ci`、`risk_approval` 和 `gitee_platform`，便于定位阻塞来源。[Gitee PR 审查说明](https://help.gitee.com/enterprise/code-manage/%E4%BB%A3%E7%A0%81%E8%AF%84%E5%AE%A1/Pull%20Request/%E5%BC%80%E5%8F%91%E5%8D%8F%E4%BD%9C/%E4%BD%BF%E7%94%A8%20Pull%20Request%20%E5%8A%9F%E8%83%BD%E8%BF%9B%E8%A1%8C%E4%BB%A3%E7%A0%81%E5%AE%A1%E6%9F%A5)
 
-在 PR #5 上追加 `--require-ci cpp-contract --risk-policy /path/to/risk-policy.json` 可以验收阻塞路径。如果 `cpp-contract` 尚未发布，应看到 `gitee_ci` 的 `missing`。只有所有启用的必需项通过且版本仍一致，`merge_gate` 才通过。
+需要 `cpp-contract` 时，先按下面的步骤发布指定源提交的结果。如果 Gitee 上尚未有该提交的检查记录，预检将报告 `gitee_ci` 的 `missing`。只有所有启用的必需项通过且版本仍一致，`merge_gate` 才通过。
+
+## 阶段四第 6 步 · 发布源提交 CI
+
+Ubuntu 服务在同仓库 PR 的固定源提交上执行 `contract` 样例构建和测试，把实际结论以 `cpp-contract` Check Run 发布到 Gitee。Gitee 要求调用者有仓库管理员权限。在运行终端设置 `GITEE_TOKEN`，使用具备检查项写入权限的令牌。[Gitee 检查门禁文档](https://help.gitee.com/base/pullrequest/ci-check)
+
+对已有 PR 可以单独补跑。以下两条命令分别发布和读取 PR #5 当前源提交的检查结果，均无需模型密钥。
+
+```bash
+.venv/bin/python -m code_review.gitee_ci --repo . --gitee-pr 5
+.venv/bin/python -m code_review --repo . --gitee-pr 5 \
+  --merge-preflight --checks-profile contract --require-ci cpp-contract
+```
+
+第一条命令输出源提交、本地报告路径和 Gitee 检查项编号。第二条命令中，`gitee_ci.status` 应为 `passed`，检查项 ID 应一致。合并预检会另行检查组合提交及 Gitee 原生准入，启用风险策略时也会检查对应的版本审批。
+
+将 `--publish-contract-ci` 加入 Webhook 服务启动命令后，新的 PR 事件会先运行并发布源提交 CI，再进入 AI 评审。Webhook 已去重的历史任务可以用上面的单次命令补跑。每次运行另存 `contract-ci.json`，包含构建和测试日志以及发布状态。发布失败时仍可运行 AI 评审，终端日志会给出 CI 失败原因。`--checks-profile contract` 仍控制评审主图内的本地检查，两项同时启用时会分别执行。

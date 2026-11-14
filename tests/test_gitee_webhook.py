@@ -96,9 +96,11 @@ class GiteeWebhookTests(unittest.TestCase):
         pr = {**self._job, "state": "open"}
         newer = {**pr, "head_sha": "c" * 40}
         with patch("code_review.gitee_webhook.load_gitee_pr", return_value=(str(self._root), newer, "调整标签")), \
-                patch("code_review.gitee_webhook._run_review") as review:
-            _process_job(self._queue, self._root, str(self._root), job, OPTIONS, True)
+                patch("code_review.gitee_webhook._run_review") as review, \
+                patch("code_review.gitee_webhook.run_contract_ci") as ci:
+            _process_job(self._queue, self._root, str(self._root), job, OPTIONS, True, publish_contract_ci=True)
         review.assert_not_called()
+        ci.assert_not_called()
 
         report = {"gitee_pr": newer, "review_gate": {"status": "passed", "head_sha": newer["head_sha"], "blockers": []},
                   "review_id": "run",
@@ -128,6 +130,25 @@ class GiteeWebhookTests(unittest.TestCase):
         review.assert_not_called()
         self.assertEqual(_enqueue(self._queue, self._job)["status"], "failed")
     # test_fork_cannot_run_webhook_local_checks：确认跨 Fork 代码不会由 Webhook 启动本机执行。
+
+    def test_optional_ci_before_review_keeps_failures_independent(self) -> None:
+        _enqueue(self._queue, self._job)
+        pr = {**self._job, "state": "open", "head_repository": REPOSITORY}
+        actions = Mock()
+        actions.publish_ci.return_value = {
+            "conclusion": "success", "publication": {"status": "publish_failed", "error": "Gitee API 拒绝写入"},
+            "report_path": "contract-ci.json",
+        }
+        actions.review.side_effect = InputError("模型请求失败")
+        with patch("code_review.gitee_webhook.load_gitee_pr", return_value=(str(self._root), pr, "调整标签")), \
+                patch("code_review.gitee_webhook.run_contract_ci", actions.publish_ci), \
+                patch("code_review.gitee_webhook._run_review", actions.review):
+            _process_job(self._queue, self._root, str(self._root), _claim(self._queue), OPTIONS, False,
+                         publish_contract_ci=True)
+        self.assertEqual([call[0] for call in actions.mock_calls], ["publish_ci", "review"])
+        self.assertEqual(actions.publish_ci.call_args.args[1]["head_sha"], self._job["head_sha"])
+        self.assertEqual(_enqueue(self._queue, self._job)["status"], "failed")
+    # test_optional_ci_before_review_keeps_failures_independent：先处理 CI，发布错误不会跳过模型评审。
 
     def test_comment_request_uses_gitee_api(self) -> None:
         endpoint = "https://gitee.com/api/v5/repos/example/contract/pulls/7/comments"

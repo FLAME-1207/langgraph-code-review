@@ -36,26 +36,29 @@ class GiteePullRequest(TypedDict):
     head_ref: str | None
 
 
-def _request_pr_api(path: str, comment: str | None = None, *, response_type: type = dict) -> dict | list:
+def _request_pr_api(path: str, comment: str | None = None, *, response_type: type = dict,
+                    check_run: dict | None = None) -> dict | list:
     """访问固定 Gitee PR API，错误中只保留状态信息。"""
     url = f"https://gitee.com/api/v5/repos/{path}"
     token = os.environ.get("GITEE_TOKEN", "").strip()
     headers = {"Accept": "application/json", "User-Agent": "langgraph-code-review"}
     data = None
-    if comment is not None:
+    if comment is not None or check_run is not None:
         if not token:
-            raise InputError("发布 PR 评论需要 GITEE_TOKEN。")
+            raise InputError("写入 Gitee API 需要 GITEE_TOKEN。")
+        fields = check_run if check_run is not None else {"body": comment}
         headers["Content-Type"] = "application/json"
-        data = json.dumps({"body": comment, "access_token": token}, ensure_ascii=False).encode("utf-8")
+        data = json.dumps({**fields, "access_token": token}, ensure_ascii=False).encode("utf-8")
     request = Request(url, data=data, headers=headers)
-    if token and comment is None:
+    if token and data is None:
         request.add_unredirected_header("Authorization", f"token {token}")
     try:
         with urlopen(request, timeout=15) as response:
             response_url = response.geturl()
             raw = response.read(MAX_PR_RESPONSE_BYTES + 1)
     except HTTPError as exc:
-        raise InputError(f"Gitee PR API 返回 HTTP {exc.code}，请检查 PR 编号和访问权限。") from None
+        hint = "请检查仓库管理员权限和令牌授权。" if check_run is not None else "请检查 PR 编号和访问权限。"
+        raise InputError(f"Gitee PR API 返回 HTTP {exc.code}，{hint}") from None
     except (OSError, HTTPException, ValueError):
         raise InputError("Gitee PR 请求失败，请检查网络及 GITEE_TOKEN 配置。") from None
     if response_url != url:
@@ -69,7 +72,7 @@ def _request_pr_api(path: str, comment: str | None = None, *, response_type: typ
     if not isinstance(payload, response_type):
         raise InputError("Gitee PR API 返回的响应结构无效。")
     return payload
-# _request_pr_api：读取详情或发布评论，限制响应大小并避免在报告中保存令牌。
+# _request_pr_api：读写 Gitee API，限制响应大小并避免在报告中保存令牌。
 
 
 def _read_pr(repository: str, number: int) -> dict:
@@ -124,6 +127,21 @@ def list_pr_comments(pr: GiteePullRequest) -> list[dict]:
 def list_commit_check_runs(pr: GiteePullRequest, name: str) -> list[dict]:
     return _read_pages(f"{pr['repository']}/commits/{pr['head_sha']}/check-runs", check_name=name)
 # list_commit_check_runs：查询固定源提交上指定名称的 Gitee 检查项。
+
+
+def post_commit_check_run(pr: GiteePullRequest, name: str, conclusion: str, summary: str) -> int:
+    payload = _request_pr_api(f"{pr['repository']}/check-runs", check_run={
+        "name": name,
+        "head_sha": pr["head_sha"],
+        "status": "completed",
+        "conclusion": conclusion,
+        "output": {"title": name, "summary": summary},
+    })
+    check_id = payload.get("id")
+    if type(check_id) is not int or check_id <= 0:
+        raise InputError("Gitee 未返回有效的检查项编号，请按源提交查询发布结果。")
+    return check_id
+# post_commit_check_run：将已完成的检查发布到指定源提交并返回 Gitee 检查项编号。
 
 
 def post_pr_comment(pr: GiteePullRequest, body: str) -> int:

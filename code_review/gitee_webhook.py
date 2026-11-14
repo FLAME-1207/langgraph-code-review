@@ -12,6 +12,7 @@ import sys
 from threading import Event, Thread
 
 from .checks import CHECK_PROFILES, load_check_config
+from .gitee_ci import run_contract_ci
 from .gitee_pr import SHA_PATTERN, load_gitee_pr, post_pr_comment, resolve_gitee_origin
 from .git_input import InputError, run_git
 from .reports import create_report_dir
@@ -164,7 +165,8 @@ def _comment(report: dict) -> str:
 # _comment：将固定版本、检查与问题数量整理成 PR 摘要。
 
 
-def _process_job(path: Path, root: Path, repo: str, job: dict, options: dict, publish: bool) -> None:
+def _process_job(path: Path, root: Path, repo: str, job: dict, options: dict, publish: bool,
+                 *, publish_contract_ci: bool = False) -> None:
     report_path = None
     sending = False
     try:
@@ -173,12 +175,21 @@ def _process_job(path: Path, root: Path, repo: str, job: dict, options: dict, pu
             _save_job(path, job, "superseded")
             return
         head_repository = pr.get("head_repository")
-        if (options["checks_profile"] or options["checks_config"]) and (
+        if (options["checks_profile"] or options["checks_config"] or publish_contract_ci) and (
             not isinstance(head_repository, str) or head_repository.casefold() != job["repository"]
         ):
             raise InputError("Webhook 本机构建只执行同仓库 PR，跨 Fork 的检查请交给隔离的 CI 环境。")
-        previous = _previous_report(path, job, Path(repo), pr)
         directory = create_report_dir(root)
+        if publish_contract_ci:
+            try:
+                ci = run_contract_ci(repo, pr, directory)
+                publication = ci["publication"]
+                detail = publication.get("error") or f"检查项 #{publication['check_run_id']}"
+                print(f"Gitee PR #{job['number']}，cpp-contract {ci['conclusion']}，"
+                      f"{publication['status']}，{detail}，报告 {ci['report_path']}", flush=True)
+            except (InputError, OSError) as exc:
+                print(f"Gitee PR #{job['number']}，cpp-contract 未完成，{exc}", file=sys.stderr, flush=True)
+        previous = _previous_report(path, job, Path(repo), pr)
         report = _run_review(repo, pr, intent, previous, directory, options)
         report_path = report["report_paths"]["json"]
         if not _matches(report["gitee_pr"], job) or report["review_gate"]["head_sha"] != job["head_sha"]:
@@ -199,7 +210,7 @@ def _process_job(path: Path, root: Path, repo: str, job: dict, options: dict, pu
         _save_job(path, job, "publish_failed" if sending else "failed", report=report_path, error=str(exc))
     except Exception as exc:
         _save_job(path, job, "publish_failed" if sending else "failed", report=report_path, error=type(exc).__name__)
-# _process_job：只评审当前事件版本，先保存报告再复核 PR 版本并发布评论。
+# _process_job：核对事件版本，按配置发布源提交检查，保存评审报告并发布评论。
 
 
 def _serve_handler(path: Path, repository: str, password: bytes):
@@ -257,6 +268,7 @@ def main() -> int:
     parser.add_argument("--reports-dir", default="reports/gitee-webhook")
     parser.add_argument("--security-review", action="store_true")
     parser.add_argument("--publish-comments", action="store_true", help="在 Gitee PR 发布评审摘要")
+    parser.add_argument("--publish-contract-ci", action="store_true", help="运行并发布源提交的 cpp-contract 检查")
     checks = parser.add_mutually_exclusive_group()
     checks.add_argument("--checks-profile", choices=CHECK_PROFILES)
     checks.add_argument("--checks-config")
@@ -268,6 +280,8 @@ def main() -> int:
         parser.error("请设置 DEEPSEEK_API_KEY，供后台评审使用。")
     if args.publish_comments and not os.environ.get("GITEE_TOKEN", "").strip():
         parser.error("--publish-comments 需要设置有评论权限的 GITEE_TOKEN。")
+    if args.publish_contract_ci and not os.environ.get("GITEE_TOKEN", "").strip():
+        parser.error("--publish-contract-ci 需要设置有权创建检查项的 GITEE_TOKEN。")
     try:
         repo, repository = resolve_gitee_origin(args.repo)
         options = {"security": args.security_review, "checks_profile": args.checks_profile,
@@ -283,7 +297,8 @@ def main() -> int:
                 try:
                     job = _claim(database)
                     if job is not None:
-                        _process_job(database, root, str(repo), job, options, args.publish_comments)
+                        _process_job(database, root, str(repo), job, options, args.publish_comments,
+                                     publish_contract_ci=args.publish_contract_ci)
                         continue
                 except sqlite3.Error as exc:
                     print(f"Webhook 队列不可用，{type(exc).__name__}", file=sys.stderr, flush=True)
