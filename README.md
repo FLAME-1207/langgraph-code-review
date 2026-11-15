@@ -760,6 +760,40 @@ Ubuntu 服务在同仓库 PR 的固定源提交上执行 `contract` 样例构建
 
 将 `--publish-contract-ci` 加入 Webhook 服务启动命令后，新的 PR 事件会先运行并发布源提交 CI，再进入 AI 评审。Webhook 已去重的历史任务可以用上面的单次命令补跑。每次运行另存 `contract-ci.json`，包含构建和测试日志以及发布状态。发布失败时仍可运行 AI 评审，终端日志会给出 CI 失败原因。`--checks-profile contract` 仍控制评审主图内的本地检查，两项同时启用时会分别执行。
 
+### 用 PR #4 验收自动发布
+
+在 Ubuntu 先重启 Webhook 服务，沿用已有的 Webhook 密码、Gitee 令牌和模型密钥。
+
+```bash
+cd /home/py/langgraph-code-review
+git pull --ff-only
+.venv/bin/python -m code_review.gitee_webhook --repo . \
+  --checks-profile contract --publish-comments --publish-contract-ci \
+  --reports-dir reports/gitee-live-webhook
+```
+
+确认 Gitee Webhook 已订阅 Pull Request 事件且测试投递返回 `200`。如果临时隧道已退出，重新启动隧道并更新 Webhook URL。在另一个终端从当前远端源分支创建临时工作区，追加一条源码注释并推送。[Gitee Webhook 文档](https://help.gitee.com/webhook/how-to-add-webhook/)
+
+```bash
+(
+  set -e
+  cd /home/py/langgraph-code-review
+  ci_branch=codex/pr-ai-repair-retest
+  git fetch --no-tags origin "refs/heads/$ci_branch"
+  ci_tree=$(mktemp -d)
+  git worktree add --detach "$ci_tree" FETCH_HEAD
+  printf '\n// Verify Check Run publication on a Gitee PR update.\n' >> "$ci_tree/label.cpp"
+  git -C "$ci_tree" add -- label.cpp
+  git -C "$ci_tree" -c user.name='Webhook CI Demo' -c user.email='webhook-ci@example.invalid' \
+    commit -m 'Document the Gitee PR update CI smoke test'
+  git -C "$ci_tree" rev-parse HEAD
+  git -C "$ci_tree" push origin "HEAD:refs/heads/$ci_branch"
+  git worktree remove "$ci_tree"
+)
+```
+
+核对 Webhook 终端中的 `Gitee PR #4，cpp-contract success，published`。本地 `contract-ci.json` 应记录新源提交的完整哈希、两项通过的检查和 `publication.check_run_id`。在 Gitee PR 的「检查」页核对该新提交上的检查结果。这个验收由真实 PR 更新触发。
+
 ## 阶段四第 7 步 · 执行合并
 
 在原有预检命令上显式追加 `--execute-merge REVIEW_JSON`。程序核对主图评审报告的 PR 与当前源、目标提交，随后重新执行组合版本构建、平台 CI 查询、版本审批和 Gitee 原生准入检查。门禁通过后调用 Gitee 的普通合并接口。使用有合并权限的 `GITEE_TOKEN`。该操作会更新 PR 的目标分支。
