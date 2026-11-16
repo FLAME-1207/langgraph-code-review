@@ -277,7 +277,7 @@ def _serve_handler(path: Path, repository: str, password: bytes):
 # _serve_handler：创建只接收已配置仓库 PR 事件的 HTTP 处理器。
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="接收 Gitee PR Webhook 并在后台评审")
     parser.add_argument("--repo", required=True, help="用于评审的 Gitee 仓库本地副本")
     parser.add_argument("--host", default="127.0.0.1")
@@ -289,7 +289,7 @@ def main() -> int:
     checks = parser.add_mutually_exclusive_group()
     checks.add_argument("--checks-profile", choices=CHECK_PROFILES)
     checks.add_argument("--checks-config")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     password = os.environ.get("GITEE_WEBHOOK_PASSWORD", "")
     if not password:
         parser.error("请设置 GITEE_WEBHOOK_PASSWORD，值与 Gitee WebHook 密码一致。")

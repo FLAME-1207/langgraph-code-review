@@ -24,7 +24,7 @@ def _make_model_client():
 # _make_model_client：只在需要调用模型的操作中读取凭据和模型设置。
 
 
-def main() -> int:
+def main(argv: list[str] | None = None, *, present_review=None) -> int:
     """解析参数，按模式收集材料或执行模型审查，输出摘要和准确退出码。"""
     parser = argparse.ArgumentParser(description="固定版本的代码评审与独立复核")
     parser.add_argument("--repo")
@@ -66,7 +66,7 @@ def main() -> int:
     parser.add_argument("--auto-repair", action="store_true", help="人工确认后连续修复 Gitee PR，全部验证通过后推送")
     parser.add_argument("--finding-id", action="append", help="复核指定候选 ID，可重复此选项")
     parser.add_argument("--reports-dir", default="reports", help="审查与检查的本地运行记录根目录")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.auto_repair:
         if (not args.review_pipeline or args.gitee_pr is None or not (args.checks_profile or args.checks_config)
                 or args.non_interactive or not sys.stdin.isatty()):
@@ -332,7 +332,10 @@ def main() -> int:
                 if human is not None and human["status"] == "completed":
                     summary["approval"] = review_approval(directory)
                 summary["review_gate"] = summary["approval"]["review_gate"]
-            print(json.dumps(summary, ensure_ascii=False, indent=2))
+            if present_review is None:
+                print(json.dumps(summary, ensure_ascii=False, indent=2))
+            else:
+                present_review(summary)
             if args.review_pipeline:
                 if args.auto_repair and "repair" in summary:
                     return 0 if summary["repair"]["status"] in {"pushed", "no_candidates"} else 3

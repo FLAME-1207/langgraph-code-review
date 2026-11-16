@@ -8,6 +8,26 @@
 
 **主体架构与原文七层对应、已接受的检索/复核约定：见 [架构说明](docs/ARCHITECTURE.md)。**
 
+## Ubuntu 常用命令
+
+在项目目录创建好 `.venv` 后，运行一次 `./reviewctl setup`。它沿用当前终端已有的凭据，并隐藏输入其余值。Gitee Webhook 密码、Gitee 私人令牌和 DeepSeek API Key 保存在本地 `.env.review.json`，在 Ubuntu 上以权限 `600` 创建，Git 会忽略该文件。
+
+```bash
+./reviewctl setup
+./reviewctl webhook
+```
+
+`webhook` 在前台监听 `127.0.0.1:8765`，沿用 `reports/gitee-live-webhook` 中的任务库，并发布评审评论和 `cpp-contract`。从另一个终端运行指定 PR 的评审。
+
+```bash
+./reviewctl pr 4
+./reviewctl pr 4 --json
+```
+
+`pr` 输出源和目标提交、候选数、本地门禁、构建测试、源提交在 Gitee 上的 `cpp-contract` 状态，以及报告路径。摘要最多列出前三项本地阻塞，完整证据可在对应的 `review.md` 和 `review.json` 中查看。`--json` 输出本次评审的结构化结果。Gitee CI 单独显示已发布的检查记录，本地评审退出码仍取自本地门禁。
+
+当前默认值适用于这个项目的 C++ 契约样例。若改用其它仓库，可在 `.env.review.json` 中调整 `repo`、`reports_dir`、`webhook_reports_dir`，并将 `checks` 设为自定义构建测试 JSON 的路径或 `null`。相对路径以项目目录为准。公网入口继续使用已有的 Webhook URL 和隧道。[Webhook 配置](#验收-gitee-直接投递)
+
 ## 当前进度 · 阶段四 Gitee PR 评审
 
 Gitee 测试 PR #2 已通过两轮真实 WebHook 验收。新建 PR 自动触发首次评审，契约测试失败并阻塞门禁；推送判空修复自动触发增量复审，两条旧候选均已解决，契约测试和门禁通过。两轮结果均已回写到同一 PR。[Webhook 验收](#阶段四第-2-步--gitee-webhook-与评论回写) · [项目路线图](docs/ROADMAP.md)

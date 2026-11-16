@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+CDPATH= cd -- "$(dirname -- "$0")"
+if [ ! -x .venv/bin/python ]; then
+    printf '%s\n' '项目虚拟环境尚未就绪，请先按 README 创建 .venv 并安装依赖。' >&2
+    exit 2
+fi
+exec .venv/bin/python -m code_review.workflow "$@"
