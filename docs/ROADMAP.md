@@ -174,7 +174,7 @@
 
 PR #4 的 Webhook 自动发布和 PR #5 的合并执行均已通过真实验收。首轮四个新增样例的真实模型对照及候选摘要核对已完成。后续整理评测和演示证据，按下面的交互改进降低复现门槛。[评审对照实验](../README.md#阶段四第-8-步--评审对照实验)
 
-常用入口已收敛为 `reviewctl setup`、`reviewctl webhook` 和 `reviewctl pr`。Ubuntu 已保存本地配置，下一步在新终端验证配置复用和 PR 摘要，再整理成演示步骤。[Ubuntu 常用命令](../README.md#ubuntu-常用命令)
+常用入口已收敛为 `reviewctl setup`、`reviewctl webhook` 和 `reviewctl pr`。Ubuntu 已验证配置复用、Webhook 启动和 PR 摘要，下一步将真实运行记录整理为可复现的演示。[Ubuntu 常用命令](../README.md#ubuntu-常用命令)
 
 ## 7. 交付与验证记录
 
@@ -310,6 +310,7 @@ PR #4 的 Webhook 自动发布和 PR #5 的合并执行均已通过真实验收�
 | Ubuntu 首轮真实评测（2026-11-16，`6e7931f`） | `20261116T062741Z-968a6903df20` 的 8 次评审全部为 `completed`，0 条待定。修复与纯注释样例在两种模式中均为零结果 | 单路输出 2 条，占用 13,080 token，墙钟耗时相加 8.170 秒。多 Agent 输出 4 条，占用 90,108 token，墙钟耗时相加 25.499 秒。检出、重复与误报待按原始报告标注 |
 | Ubuntu 首轮评测结果核对 | 回传的 6 条结果按触发条件和影响对应两个已知缺陷。免运费边界的 3 条均指向 `shipping_fee(4000)`，跨文件的 3 条均指向非法输入返回 0 后绕过调用方负值检查 | 两种模式均为 2/2 个已知缺陷、0 漏报、0 误报，多 Agent 多保留 2 条重复报告。单路跨文件结果给出了 `order.cpp` 的具体分支和赋值。两种模式共用显式关闭 DeepSeek 思考模式的适配器 |
 | Webhook 与 PR 评审短命令 | `reviewctl` 复用一次保存的本地配置。PR 默认显示本地门禁、构建测试、Gitee CI 和报告路径，`--json` 输出结构化结果 | 本地 19 项短命令、主图和 Webhook 测试通过。Ubuntu `./reviewctl setup` 已保存配置，待新终端启动服务和评审 PR |
+| Ubuntu 短命令验收 | `./reviewctl webhook` 监听 `127.0.0.1:8765`，另一终端的 `./reviewctl pr 4` 完成运行 `20261116T122718Z-b5720e2e0634` | 摘要显示源 `66f69f8`、目标 `479b804`，本地门禁、构建和测试均通过，Gitee `cpp-contract` 为 `success`，确认及待定各 0 条，并给出 Markdown 报告路径 |
 
 ## 8. 更新约定
 
