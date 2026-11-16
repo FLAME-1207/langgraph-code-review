@@ -817,3 +817,25 @@ test -f "$review" && test -f "${policy:-}" && \
 以 `gitee-merge.json` 的 `status: merged` 和 `verification.status: matched` 确认合并。程序会读回 Gitee PR 及目标分支，校验实际提交的父提交和文件树。若报告为 `merge_unconfirmed`，先到 Gitee 核对状态再决定下一步。合并请求超时后也会执行读回核对。
 
 Gitee 文档的合并接口没有预期源、目标 SHA 参数。最后一次版本查询和合并请求之间仍可能发生并发更新，合并后的 Git 校验可以发现这一差异。[Gitee 合并接口](https://gitee.com/api/v5/swagger#/Pull%20Requests/putV5ReposOwnerRepoPullsNumberMerge)
+
+## 阶段四第 8 步 · 评审对照实验
+
+在有 `DEEPSEEK_API_KEY` 的 Ubuntu 项目终端运行。
+
+```bash
+cd /home/py/langgraph-code-review
+git pull --ff-only
+.venv/bin/python -m code_review.evaluation
+```
+
+默认跑四个新增样例，覆盖免运费边界缺陷、对应修复、纯注释改动和跨文件接口回归。每个样例的两个评审模式使用同一个模型和同一对 Git 提交。单路采用原有 `--review-tools`，多 Agent 模式采用原有 `--review-pipeline` 的并行发现和投票。两种模式都可以查仓库。另加 `--suite regression` 可单独复跑此前用来调试提示词的五个历史样例。
+
+终端每次运行显示一行状态、结果数、待定数、token 和墙钟耗时。运行目录中的 `evaluation.json` 保存固定版本、人工预期、用量及每份原始 `review.json` 的相对路径。原始报告保留提示词版本、候选、复核记录和错误。真值只写在评测清单里，不进入样例仓库或模型请求。
+
+按报告里的触发条件和代码证据填写同目录的 `labels.json`。每条候选填该样例 `expected` 中的缺陷 ID，或填 `false_positive`、`additional_valid`。多 Agent 模式的 `candidates` 包含投票前的候选，`findings` 是投票后的确认结果。保存标注后执行以下命令。
+
+```bash
+.venv/bin/python -m code_review.evaluation --score "reports/evaluation/替换为本次运行目录名"
+```
+
+`quality.json` 区分投票前后的结果。同一缺陷的多条报告计一次检出，多余报告单独计重复。质量总表只对比两种模式均完成且标注齐全的样例，并保留未完成的运行记录。开销汇总包含各模式的实际运行，分别记录模型请求、工具调用、token 和墙钟耗时。缺失的 token 用量记为未知。这组受控样例用于观察两套工作流的行为和代价。
