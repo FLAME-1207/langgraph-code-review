@@ -794,6 +794,8 @@ git pull --ff-only
 
 核对 Webhook 终端中的 `Gitee PR #4，cpp-contract success，published`。本地 `contract-ci.json` 应记录新源提交的完整哈希、两项通过的检查和 `publication.check_run_id`。在 Gitee PR 的「检查」页核对该新提交上的检查结果。这个验收由真实 PR 更新触发。
 
+PR #4 的任务 5 曾因 Gitee 事件中的目标提交与 API 返回的当前目标提交不同而跳过。升级并重启服务后，可在 Webhook 历史中重发这条 PR 更新。日志会同时显示事件目标提交、当前目标提交及接续任务编号。接续任务按当前源、目标提交组合去重。
+
 ## 阶段四第 7 步 · 执行合并
 
 在原有预检命令上显式追加 `--execute-merge REVIEW_JSON`。程序核对主图评审报告的 PR 与当前源、目标提交，随后重新执行组合版本构建、平台 CI 查询、版本审批和 Gitee 原生准入检查。门禁通过后调用 Gitee 的普通合并接口。使用有合并权限的 `GITEE_TOKEN`。该操作会更新 PR 的目标分支。

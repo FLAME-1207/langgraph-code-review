@@ -85,6 +85,10 @@ class GiteeWebhookTests(unittest.TestCase):
                 self.assertEqual(job["head_sha"], "b" * 40)
                 self.assertIsNone(_claim(self._queue))
                 self.assertEqual(deliver(payload)[1], {"job_id": job["id"], "status": "running"})
+                with _database(self._queue) as db:
+                    db.execute("UPDATE jobs SET status='superseded' WHERE id=?", (job["id"],))
+                self.assertEqual(deliver(payload), (202, original))
+                self.assertEqual(_claim(self._queue)["id"], job["id"])
             finally:
                 server.shutdown()
                 worker.join()
@@ -119,6 +123,40 @@ class GiteeWebhookTests(unittest.TestCase):
             saved = db.execute("SELECT status, report_path FROM jobs WHERE id=?", (updated["id"],)).fetchone()
         self.assertEqual(tuple(saved), ("superseded", report["report_paths"]["json"]))
     # test_stale_event_never_starts_review_and_later_head_skips_comment：验证过期事件与过期结果的两道版本校验。
+
+    def test_old_event_target_uses_api_version_and_deduplicates(self) -> None:
+        pr = {**self._job, "target_sha": "c" * 40, "state": "open", "head_repository": REPOSITORY}
+        report = {"gitee_pr": pr, "review_gate": {"status": "passed", "head_sha": pr["head_sha"], "blockers": []},
+                  "review_id": "run", "checks": {"build": "passed", "tests": "passed"},
+                  "findings": [], "uncertain_findings": [],
+                  "report_paths": {"json": str(self._root / "review.json")}}
+        ci_result = {"conclusion": "success", "publication": {"status": "published", "check_run_id": 41},
+                     "report_path": "contract-ci.json"}
+        event = _enqueue(self._queue, self._job)
+        with patch("code_review.gitee_webhook.load_gitee_pr", return_value=(str(self._root), pr, "调整标签")), \
+                patch("code_review.gitee_webhook.run_contract_ci", return_value=ci_result) as ci, \
+                patch("code_review.gitee_webhook._run_review", return_value=report) as review, \
+                patch("code_review.gitee_webhook.post_pr_comment", return_value=71) as comment:
+            _process_job(self._queue, self._root, str(self._root), _claim(self._queue), OPTIONS, True,
+                         publish_contract_ci=True)
+            ci.assert_not_called()
+            current = _enqueue(self._queue, pr)
+            self.assertEqual(current["status"], "queued")
+            another_old_event = _enqueue(self._queue, {**self._job, "target_sha": "d" * 40})
+            for expected in (current, another_old_event):
+                claimed = _claim(self._queue)
+                self.assertEqual(claimed["id"], expected["job_id"])
+                _process_job(self._queue, self._root, str(self._root), claimed, OPTIONS, True, publish_contract_ci=True)
+            self.assertIsNone(_claim(self._queue))
+        ci.assert_called_once()
+        review.assert_called_once()
+        comment.assert_called_once()
+        self.assertEqual(ci.call_args.args[1]["head_sha"], self._job["head_sha"])
+        self.assertEqual(review.call_args.args[1]["target_sha"], pr["target_sha"])
+        self.assertEqual(_enqueue(self._queue, self._job, retry_legacy_skip=True),
+                         {"job_id": event["job_id"], "status": "superseded"})
+        self.assertEqual(_enqueue(self._queue, pr)["status"], "published")
+    # test_old_event_target_uses_api_version_and_deduplicates：旧目标提交映射到当前版本的唯一任务。
 
     def test_fork_cannot_run_webhook_local_checks(self) -> None:
         _enqueue(self._queue, self._job)

@@ -73,14 +73,19 @@ def _init_queue(path: Path) -> None:
 # _init_queue：保存每个 PR 版本的任务和结果，同版本由数据库唯一约束去重。
 
 
-def _enqueue(path: Path, event: dict) -> dict:
+def _enqueue(path: Path, event: dict, *, retry_legacy_skip: bool = False) -> dict:
     with _database(path) as db:
         db.execute("""INSERT INTO jobs (repository, number, head_sha, target_ref, target_sha)
             VALUES (:repository, :number, :head_sha, :target_ref, :target_sha) ON CONFLICT DO NOTHING""", event)
         job = db.execute("""SELECT id, status FROM jobs WHERE repository=:repository AND number=:number
             AND head_sha=:head_sha AND target_ref=:target_ref AND target_sha=:target_sha""", event).fetchone()
+        if retry_legacy_skip and job["status"] == "superseded":
+            retried = db.execute("""UPDATE jobs SET status='queued' WHERE id=?
+                AND report_path IS NULL AND error IS NULL""", (job["id"],)).rowcount
+            if retried:
+                return {"job_id": job["id"], "status": "queued"}
         return {"job_id": job["id"], "status": job["status"]}
-# _enqueue：相同 PR 版本的重发返回原任务编号，保留已有评审状态。
+# _enqueue：按版本去重，重投递时允许旧版无报告且无原因的跳过任务重新核对。
 
 
 def _claim(path: Path) -> dict | None:
@@ -104,10 +109,15 @@ def _save_job(path: Path, job: dict, status: str, *, report: str | None = None,
 # _save_job：记录处理状态、报告和评论编号，日志只包含任务摘要。
 
 
-def _matches(pr: dict, job: dict) -> bool:
+def _matches_source(pr: dict, job: dict) -> bool:
     return (pr["state"] == "open" and pr["repository"].casefold() == job["repository"]
-            and all(pr[key] == job[key] for key in ("number", "head_sha", "target_ref", "target_sha")))
-# _matches：用 Gitee 当前打开的 PR 核对事件对应的仓库和提交。
+            and all(pr[key] == job[key] for key in ("number", "head_sha", "target_ref")))
+# _matches_source：核对开放 PR 的仓库、编号、源提交和目标分支。
+
+
+def _matches(pr: dict, job: dict) -> bool:
+    return _matches_source(pr, job) and pr["target_sha"] == job["target_sha"]
+# _matches：核对已经固定的源提交与目标提交，供评审结果和评论发布使用。
 
 
 def _previous_report(path: Path, job: dict, repo: Path, pr: dict) -> str | None:
@@ -171,8 +181,15 @@ def _process_job(path: Path, root: Path, repo: str, job: dict, options: dict, pu
     sending = False
     try:
         repo, pr, intent = load_gitee_pr(repo, job["number"])
-        if not _matches(pr, job):
-            _save_job(path, job, "superseded")
+        if not _matches_source(pr, job):
+            _save_job(path, job, "superseded", error="当前 PR 的状态、源提交或目标分支与事件不一致。")
+            return
+        if pr["target_sha"] != job["target_sha"]:
+            current = _enqueue(path, {**job, "target_sha": pr["target_sha"]})
+            _save_job(path, job, "superseded", error=(
+                f"事件目标提交 {job['target_sha'][:7]}，Gitee 当前目标提交 {pr['target_sha'][:7]}，"
+                f"对应任务 {current['job_id']}。"
+            ))
             return
         head_repository = pr.get("head_repository")
         if (options["checks_profile"] or options["checks_config"] or publish_contract_ci) and (
@@ -249,7 +266,7 @@ def _serve_handler(path: Path, repository: str, password: bytes):
                 if event is None:
                     self._respond(200, {"status": "ignored"})
                     return
-                self._respond(202, _enqueue(path, event))
+                self._respond(202, _enqueue(path, event, retry_legacy_skip=True))
             except (ValueError, RecursionError, TimeoutError):
                 self._respond(400, {"error": "invalid_event"})
             except sqlite3.Error:
