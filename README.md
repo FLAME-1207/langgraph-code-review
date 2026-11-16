@@ -8,6 +8,8 @@
 
 **主体架构与原文七层对应、已接受的检索/复核约定：见 [架构说明](docs/ARCHITECTURE.md)。**
 
+**面试演示、真实 PR 证据和简历描述见 [演示与简历](docs/DEMO.md)。**
+
 ## Ubuntu 常用命令
 
 在项目目录创建好 `.venv` 后，运行一次 `./reviewctl setup`。它沿用当前终端已有的凭据，并隐藏输入其余值。Gitee Webhook 密码、Gitee 私人令牌和 DeepSeek API Key 保存在本地 `.env.review.json`，在 Ubuntu 上以权限 `600` 创建，Git 会忽略该文件。
